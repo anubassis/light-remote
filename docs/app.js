@@ -8,15 +8,15 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const DEFAULTS = { power: false, color: [255, 0, 0], hue: 0, sat: 0, bri: 80,
   palette: ['#ff0000', '#00ff00'], speed: 50, runWhere: 'phone', lightsStyle: 0, reverse: false,
   musicStyle: 'pulse', sens: 60, onAt: '17:00', offAt: '23:00', onAtEn: false, offAtEn: false,
-  lightType: 'auto', gameDay: false, gdOpp: true, lampCount: 50, gentle: false, deviceId: null, deviceName: null, preset: 'redgreen', sleepUntil: 0, fired: {} };
+  lightType: 'auto', gameDay: false, gdOpp: true, lampCount: 50, stripeK: 1, stripeMotion: 'swap', theme: null, gentle: false, deviceId: null, deviceName: null, preset: 'redgreen', sleepUntil: 0, fired: {} };
 let S;
 try { S = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('lightRemote') || '{}')); } catch { S = Object.assign({}, DEFAULTS); }
 const save = () => localStorage.setItem('lightRemote', JSON.stringify(S));
 
 /* ---------- helpers ---------- */
-const LED_NAVY = [0, 110, 255]; // official navy #002244 is nearly invisible on RGB LEDs; same hue, full brightness
-const hex2rgb = (h) => h.toLowerCase() === '#002244' ? LED_NAVY.slice() : [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
 const hexRaw = (h) => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+// Dark colors (navy, deep blue, dark purple) are nearly invisible on LEDs: keep the hue, raise the brightness.
+const hex2rgb = (h) => { const c = hexRaw(h), m = Math.max(c[0], c[1], c[2]); return m > 0 && m < 150 ? c.map(v => Math.round(v * 255 / m)) : c; };
 const rgb2hex = (c) => '#' + c.map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
 function hsv(h, s, v) { const f = (n) => { const k = (n + h / 60) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); }; return [f(5) * 255, f(3) * 255, f(1) * 255].map(Math.round); }
 const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
@@ -185,7 +185,7 @@ function startDeviceFx(id) {
 }
 
 /* ---------- phone-driven animations ---------- */
-const anim = { kind: null, t: null, i: 0, phase: 0 };
+const anim = { kind: null, t: null, i: 0, phase: 0, gen: 0, st: {} };
 const current = { kind: null };
 let wakeLock = null;
 async function keepAwake(on) {
@@ -201,23 +201,29 @@ const FX = {
   swap:    { name: 'Alternate', desc: 'Jump color to color' },
   fade:    { name: 'Smooth fade', desc: 'Blend between colors' },
   flash:   { name: 'Flash', desc: 'Blink each color' },
-  twinkle: { name: 'Twinkle', desc: 'Random colors' },
-  rainbow: { name: 'Rainbow', desc: 'Every color' },
-  candle:  { name: 'Candle', desc: 'Warm flicker' },
-  alt:     { name: 'Every other light', desc: 'Alternating lights' }
+  twinkle: { name: 'Random colors', desc: 'Jumps around your colors' },
+  rainbow: { name: 'Rainbow fade', desc: 'Every color' },
+  candle:  { name: 'Candle', desc: 'Warm flicker' }
 };
+const PX = new Set(PixelFx.kinds);
+const PXS = { ema: 300, limited: false };
 function startAnim(kind) {
   stopAnim(); stopMusic(false);
-  anim.kind = kind; anim.i = 0; anim.phase = 0; current.kind = 'phone:' + kind;
+  anim.kind = kind; anim.i = 0; anim.phase = 0; anim.st = {}; anim.gen++; current.kind = 'phone:' + kind;
   lastAction = () => ensureOn();
   if (B.connected) ensureOn();
   keepAwake(true); tick(); renderRunning();
 }
-function stopAnim() { clearTimeout(anim.t); anim.kind = null; current.kind = null; renderRunning(); keepAwake(needAwake()); }
+function startPx(kind) {
+  if (B.type === 'TYPE1' && kind !== 'breathing') toast('Older lights may not support per-light effects. If nothing changes, use the Red & Green card.', 5000);
+  startAnim(kind);
+}
+function stopAnim() { clearTimeout(anim.t); anim.gen++; anim.kind = null; PXS.limited = false; noteLimit(); current.kind = null; renderRunning(); keepAwake(needAwake()); }
 function stopAll() { stopAnim(); stopMusic(false); }
 function tick() {
   if (!anim.kind || flashLock) return;
   clearTimeout(anim.t);
+  if (PX.has(anim.kind)) return pixelTick();
   const pal = S.palette.map(hex2rgb), n = pal.length, sec = swapSeconds();
   let wait = sec * 1000;
   switch (anim.kind) {
@@ -226,15 +232,37 @@ function tick() {
     case 'twinkle': { let j; do { j = Math.floor(Math.random() * n); } while (n > 1 && j === anim.i); anim.i = j; sendColor(pal[j]); wait = wait * (0.4 + Math.random()); break; }
     case 'fade': { const steps = Math.max(4, Math.round(sec * 8)); const a = pal[anim.i % n], b = pal[(anim.i + 1) % n]; sendColor(mix(a, b, anim.phase / steps)); anim.phase++; if (anim.phase > steps) { anim.phase = 0; anim.i++; } wait = sec * 1000 / steps; break; }
     case 'rainbow': { anim.phase = (anim.phase + 6) % 360; sendColor(hsv(anim.phase, 1, 1)); wait = sec * 1000 / 12; break; }
-    case 'alt': {
-      const pal2 = [pal[0], pal[1] || [0, 255, 0]], f = anim.phase++ % 2; // lights 1,3,5 = 2nd color first, 2,4,6 = 1st color
-      const list = []; for (let i = 0; i < S.lampCount; i++) list.push(pal2[(i + f + 1) % 2]);
-      send(P.Cmd.pixels(list, S.bri, S.gentle), true); drawStrip(f);
-      idle().then(() => { if (anim.kind === 'alt') anim.t = setTimeout(tick, wait); }); return; }
     case 'candle': { sendColor([255, 120 + Math.random() * 40, 10], S.bri * (0.55 + Math.random() * 0.45)); wait = 90 + Math.random() * 220; break; }
   }
   anim.t = setTimeout(tick, Math.max(80, wait));
 }
+
+/* ---------- per-light effects (bulk paint) ---------- */
+function pixelTick() {
+  const gen = anim.gen, kind = anim.kind;
+  const ctx = { n: S.lampCount, pal: S.palette.map(hex2rgb), t: anim.phase++, k: S.stripeK, motion: S.stripeMotion, st: anim.st };
+  const r = PixelFx.render(kind, ctx);
+  const t0 = performance.now();
+  if (r.solid) send(P.Cmd.color(r.solid[0], r.solid[1], r.solid[2], Math.max(3, S.bri * r.bri), B.type), true);
+  else send(P.Cmd.pixels(r.list, S.bri, S.gentle), true);
+  drawStrip(ctx.t);
+  const step = PixelFx.stepSeconds(kind, ctx, swapSeconds()) * 1000;
+  if (!step) { PXS.limited = false; noteLimit(); return; }           // "Still": painted once
+  idle().then(() => {
+    if (anim.gen !== gen) return;
+    const took = performance.now() - t0;
+    PXS.ema = PXS.ema * 0.6 + took * 0.4;
+    const lim = step < PXS.ema * 1.05;                                // asked for faster than Bluetooth can repaint
+    if (lim !== PXS.limited || lim) { PXS.limited = lim; noteLimit(); }
+    anim.t = setTimeout(tick, Math.max(30, step - took));
+  });
+}
+function noteLimit() {
+  const txt = PXS.limited && PX.has(anim.kind) ? `Bluetooth limit: ${S.lampCount} lights can only repaint about ${(1000 / PXS.ema).toFixed(1)} times a second, so very fast speeds are capped. Fewer lights or a lower speed looks smoother.` : '';
+  ['btNote', 'btNote2'].forEach(id => { const el = $(id); el.textContent = txt; el.classList.toggle('hidden', !txt); });
+}
+function refreshPx() { if (PX.has(anim.kind) && !flashLock) { anim.gen++; clearTimeout(anim.t); tick(); } }
+let pxDebounce; const refreshPxSoon = () => { clearTimeout(pxDebounce); pxDebounce = setTimeout(refreshPx, 250); };
 
 /* ---------- hero: Red & Green ---------- */
 function heroRunning() { return current.kind === 'phone:swap' || current.kind === 'device'; }
@@ -243,14 +271,19 @@ async function heroToggle() {
   if (!(await ready())) return;
   if (S.runWhere === 'lights') startDeviceFx(S.lightsStyle); else startAnim('swap');
 }
-function drawStrip(f) {
-  const box = $('altStrip'); const pal = S.palette; const c = [pal[0], pal[1] || '#00ff00'];
-  if (!box.children.length) for (let i = 0; i < 9; i++) box.appendChild(document.createElement('i'));
-  [...box.children].forEach((el, i) => el.style.background = c[(i + (f | 0) + 1) % 2]);
+function drawStrip(t) {
+  const box = $('altStrip'), pal = S.palette, m = pal.length, k = S.stripeK, mo = S.stripeMotion;
+  if (!box.children.length) for (let i = 0; i < 20; i++) box.appendChild(document.createElement('i'));
+  const shift = mo === 'still' ? 0 : mo === 'chase' ? (t | 0) : (t | 0) * k;
+  [...box.children].forEach((el, i) => el.style.background = pal[Math.floor((((i - shift) % (m * k)) + m * k) % (m * k) / k)]);
 }
 function renderRunning() {
-  drawStrip(0);
-  $('altGo').textContent = current.kind === 'phone:alt' ? 'Stop' : 'Start'; $('altGo').classList.toggle('running', current.kind === 'phone:alt');
+  drawStrip(anim.kind === 'stripes' ? anim.phase : 0);
+  const sr = current.kind === 'phone:stripes';
+  $('altGo').textContent = sr ? 'Stop' : 'Start'; $('altGo').classList.toggle('running', sr);
+  document.querySelectorAll('#grpBig button,#grpSmall button').forEach(b => b.classList.toggle('sel', +b.dataset.k === S.stripeK));
+  document.querySelectorAll('#motion button').forEach(b => b.classList.toggle('sel', b.dataset.v === S.stripeMotion));
+  document.querySelectorAll('#pxFx .fx').forEach(b => b.classList.toggle('sel', current.kind === 'phone:' + b.dataset.k));
   const run = heroRunning();
   $('heroGo').textContent = run ? 'Stop' : 'Start';
   $('heroGo').classList.toggle('running', run);
@@ -261,6 +294,7 @@ function renderRunning() {
 function paletteChanged() {
   save(); renderChips(); renderFx();
   if (current.kind === 'device') startDeviceFx(S.lightsStyle);
+  refreshPx();
 }
 function renderChips() {
   const box = $('heroChips'); box.innerHTML = '';
@@ -284,8 +318,9 @@ function pickColor(start, cb) {
 function renderSpeed() {
   const s = swapSeconds();
   const txt = S.runWhere === 'lights' && current.kind !== 'phone:swap' ? `${S.speed} of 100` : `every ${s < 1 ? s.toFixed(1) : s.toFixed(1)} s`;
-  $('speed3Out').textContent = `every ${s.toFixed(1)} s`; $('speed3').value = S.speed;
-  $('speedOut').textContent = txt; $('speed2Out').textContent = `${S.speed} of 100 · every ${s.toFixed(1)} s`;
+  const word = S.speed <= 25 ? 'Slow' : S.speed <= 60 ? 'Medium' : S.speed <= 85 ? 'Fast' : 'Very fast';
+  $('speed3Out').textContent = word; $('speed3').value = S.speed;
+  $('speedOut').textContent = txt; $('speed2Out').textContent = word;
   $('speed').value = S.speed; $('speed2').value = S.speed;
 }
 function renderRunWhere() {
@@ -336,6 +371,14 @@ function renderFx() {
     b.onclick = async () => { if (current.kind === 'phone:' + k) return stopAll(); if (await ready()) startAnim(k); };
     box.appendChild(b);
   });
+  const px = $('pxFx'); px.innerHTML = '';
+  PixelFx.kinds.forEach(k => {
+    const cols = k === 'candycane' ? ['#ff0000', '#ffffff'] : k === 'rainbowscroll' ? ['#f00', '#ff0', '#0f0', '#0ff', '#00f', '#f0f'] : pal;
+    const b = document.createElement('button'); b.className = 'fx'; b.dataset.k = k;
+    b.innerHTML = `<span class="sw">${cols.map(c => `<i style="background:${c}"></i>`).join('')}</span><b>${PixelFx.INFO[k][0]}</b><span class="sub">${PixelFx.INFO[k][1]}</span>`;
+    b.onclick = async () => { if (current.kind === 'phone:' + k) { stopAll(); if (B.connected) sendColor(hex2rgb(S.palette[0]), S.bri, false); return; } if (await ready()) startPx(k); };
+    px.appendChild(b);
+  });
   const d = $('deviceFx'); d.innerHTML = '';
   const ls = $('lightsStyle'); ls.innerHTML = '';
   for (let i = 0; i <= P.MAX_EFFECT; i++) {
@@ -379,10 +422,11 @@ function briChanged(v) {
   $('briOut').textContent = S.bri + '%'; $('bri2Out').textContent = S.bri + '%';
   if (!B.connected) return;
   if (current.kind === 'device') { clearTimeout(fxDebounce); fxDebounce = setTimeout(() => startDeviceFx(S.lightsStyle), 250); }
+  else if (PX.has(anim.kind)) refreshPxSoon();
   else if (!anim.kind && !music.on) sendColor(S.color);
 }
 function speedChanged(v) {
-  S.speed = +v; save(); renderSpeed();
+  S.speed = +v; save(); renderSpeed(); if (PX.has(anim.kind)) refreshPxSoon();
   if (current.kind === 'device') { clearTimeout(fxDebounce); fxDebounce = setTimeout(() => startDeviceFx(S.lightsStyle), 250); }
 }
 
@@ -465,6 +509,45 @@ function updateInfo() {
 }
 
 
+
+/* ---------- Themes ---------- */
+const THEMES = [
+  { id: 'xmas', name: 'Christmas classic', colors: ['#ff0000', '#00ff00', '#ffffff', '#ffb000'], fx: 'stripes', k: 2, motion: 'chase' },
+  { id: 'candy', name: 'Candy Cane', colors: ['#ff0000', '#ffffff'], fx: 'candycane' },
+  { id: 'hanukkah', name: 'Hanukkah', colors: ['#0044ff', '#ffffff'], fx: 'gradient' },
+  { id: 'newyear', name: "New Year's", colors: ['#ffc83a', '#c0c0c0', '#ffffff'], fx: 'sparkle' },
+  { id: 'valentine', name: "Valentine's", colors: ['#ff0000', '#ff2a7f', '#ffffff'], fx: 'breathing' },
+  { id: 'stpat', name: "St. Patrick's", colors: ['#00c853', '#7ddc1f', '#ffc400'], fx: 'wipe' },
+  { id: 'july4', name: '4th of July', colors: ['#ff0000', '#ffffff', '#0033ff'], fx: 'stripes', k: 3, motion: 'chase' },
+  { id: 'halloween', name: 'Halloween', colors: ['#ff6a00', '#8a2be2'], fx: 'theater' },
+  { id: 'thanks', name: 'Thanksgiving', colors: ['#ff7a00', '#ffb000', '#b5651d'], fx: 'gradient' },
+  { id: 'mariners', name: 'Mariners', colors: ['#0c2c56', '#005c5c', '#c4ced4'], fx: 'comet' },
+  { id: 'kraken', name: 'Kraken', colors: ['#001628', '#99d9d9', '#e9072b'], fx: 'stripes', k: 3, motion: 'swap' },
+  { id: 'sounders', name: 'Sounders', colors: ['#5d9741', '#005695'], fx: 'stripes', k: 3, motion: 'chase' },
+  { id: 'huskies', name: 'Huskies', colors: ['#4b2e83', '#ffc82e'], fx: 'wipe' },
+  { id: 'cougars', name: 'Cougars', colors: ['#981e32', '#5e6a71'], fx: 'stripes', k: 1, motion: 'swap' }
+];
+function themeLabel(t) {
+  if (t.fx === 'stripes') return `Stripes of ${t.k}, ${t.motion === 'chase' ? 'marching' : 'swapping'}`;
+  return PixelFx.INFO[t.fx][0];
+}
+function renderThemes() {
+  const box = $('themes'); box.innerHTML = '';
+  THEMES.forEach(t => {
+    const b = document.createElement('button'); b.className = 'preset theme'; b.dataset.id = t.id;
+    b.innerHTML = `<span class="sw">${t.colors.map(c => `<i style="background:${c}"></i>`).join('')}</span><b>${t.name}</b><span class="sub">${themeLabel(t)}</span>`;
+    b.onclick = () => applyTheme(t); box.appendChild(b);
+  });
+  markTheme();
+}
+function markTheme() { document.querySelectorAll('.theme').forEach(b => b.classList.toggle('sel', b.dataset.id === S.theme)); }
+async function applyTheme(t) {
+  if (!(await ready())) return;
+  S.palette = t.colors.slice(); if (t.k) { S.stripeK = t.k; S.stripeMotion = t.motion; }
+  S.theme = t.id; markPreset(null); save(); renderChips(); renderFx(); renderRunning(); markTheme();
+  startPx(t.fx); toast(`${t.name}: ${themeLabel(t)}`);
+}
+
 /* ---------- Seahawks theme ---------- */
 const SEA = { navy: '#002244', green: '#69be28', gray: '#a5acaf' };
 function renderSea() {
@@ -477,7 +560,7 @@ function renderSea() {
 async function seaPattern(kind) {
   if (!(await ready())) return;
   S.palette = [SEA.navy, SEA.green]; markPreset(null); save(); renderChips(); renderFx();
-  if (kind === 'alt') { if (B.type === 'TYPE1') toast('Older lights may not support this one.', 4000); startAnim('alt'); }
+  if (kind === 'alt') { S.stripeK = 1; S.stripeMotion = 'swap'; save(); startPx('stripes'); }
   else if (S.runWhere === 'lights') startDeviceFx(S.lightsStyle); else startAnim('swap');
 }
 
@@ -598,15 +681,19 @@ $('connBtn').onclick = userConnect;
 $('powerBtn').onclick = async () => { if (await ready()) setPower(!S.power); };
 $('heroGo').onclick = heroToggle;
 $('altGo').onclick = async () => {
-  if (current.kind === 'phone:alt') { stopAll(); if (B.connected) sendColor(hex2rgb(S.palette[0]), S.bri, false); return; }
+  if (current.kind === 'phone:stripes') { stopAll(); if (B.connected) sendColor(hex2rgb(S.palette[0]), S.bri, false); return; }
   if (!(await ready())) return;
-  if (B.type === 'TYPE1') toast('Older lights may not support this one. If nothing changes, use Red & Green above.', 5000);
-  startAnim('alt');
+  startPx('stripes');
 };
+function setGroup(k) { S.stripeK = k; save(); renderRunning(); refreshPx(); }
+function setMotion(v) { S.stripeMotion = v; save(); renderRunning(); refreshPx(); }
+[1, 2, 3, 5].forEach(k => { const b = document.createElement('button'); b.textContent = k; b.dataset.k = k; b.onclick = () => setGroup(k); $('grpBig').appendChild(b); });
+[4, 6, 7, 8, 9, 10].forEach(k => { const b = document.createElement('button'); b.textContent = k; b.dataset.k = k; b.onclick = () => setGroup(k); $('grpSmall').appendChild(b); });
+document.querySelectorAll('#motion button').forEach(b => b.onclick = () => setMotion(b.dataset.v));
 $('speed3').oninput = (e) => speedChanged(e.target.value);
-const setCnt = (v) => { S.lampCount = Math.max(2, Math.min(300, Math.round(+v) || 50)); $('cnt').value = S.lampCount; save(); };
-$('cnt').value = S.lampCount; $('cnt').onchange = (e) => setCnt(e.target.value);
-$('cntDn').onclick = () => setCnt(S.lampCount - 1); $('cntUp').onclick = () => setCnt(S.lampCount + 1);
+const setCnt = (v) => { S.lampCount = Math.max(2, Math.min(300, Math.round(+v) || 50)); document.querySelectorAll('.cntIn').forEach(i => i.value = S.lampCount); save(); anim.st = {}; refreshPx(); };
+document.querySelectorAll('.cntIn').forEach(i => { i.value = S.lampCount; i.onchange = (e) => setCnt(e.target.value); });
+document.querySelectorAll('.cntDn').forEach(b => b.onclick = () => setCnt(S.lampCount - 1)); document.querySelectorAll('.cntUp').forEach(b => b.onclick = () => setCnt(S.lampCount + 1));
 $('gentle').checked = S.gentle; $('gentle').onchange = (e) => { S.gentle = e.target.checked; save(); };
 bindSeg('runWhere', 'runWhere', () => { renderRunWhere(); if (heroRunning()) { stopAll(); heroToggle(); } });
 bindSeg('musicStyle', 'musicStyle');
@@ -633,11 +720,12 @@ $('gdGo').onclick = () => setGameDay(!S.gameDay);
 $('gdOpp').checked = S.gdOpp; $('gdOpp').onchange = (e) => { S.gdOpp = e.target.checked; save(); };
 $('gdTest').onclick = () => testFlash('td'); $('gdTestFg').onclick = () => testFlash('small');
 $('seaSwap').onclick = () => seaPattern('swap'); $('seaAlt').onclick = () => seaPattern('alt');
-renderSea();
+renderSea(); renderThemes();
 setPowerUI(); renderChips(); renderPresets(); renderFx(); renderSwatches(); renderSleep(); renderRunWhere(); updateColorUI(); briChanged(S.bri); updateInfo(); refreshStatus();
 if (!hasBT) toast('Open this page in Chrome on Android to control your lights.', 5000);
 autoReconnect();
 if (S.gameDay) setGameDay(true);
+window.__px = { PXS, pixelTick, THEMES };
 window.__gameDay = { GD, processGame, parseGame, flash, classify };
 window.__lightRemote = { S, B, P, swapSeconds }; // for testing
 })();

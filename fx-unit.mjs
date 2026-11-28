@@ -1,0 +1,27 @@
+// Unit tests for per-light effect renderers
+import fs from 'node:fs';
+eval(fs.readFileSync(new URL('./docs/effects.js', import.meta.url), 'utf8'));
+const F = globalThis.PixelFx; let bad = 0;
+const R = [255,0,0], G = [0,255,0], B = [0,0,255], K = [0,0,0];
+const name = (c) => c.every((v,i)=>v===R[i])?'R':c.every((v,i)=>v===G[i])?'G':c.every((v,i)=>v===B[i])?'B':c.every(v=>v===0)?'-':'?';
+const row = (kind, ctx) => F.render(kind, Object.assign({ n: 12, pal: [R,G], t: 0, k: 1, motion: 'still', st: {} }, ctx)).list.map(name).join('');
+const check = (label, got, want) => { const ok = got === want; if (!ok) bad++; console.log((ok?'PASS':'FAIL'), label, got, ok?'':'want '+want); };
+check('stripes 3 still   ', row('stripes', { k: 3 }), 'RRRGGGRRRGGG');
+check('stripes 3 swap t=1', row('stripes', { k: 3, motion: 'swap', t: 1 }), 'GGGRRRGGGRRR');
+check('stripes 3 chase t=1', row('stripes', { k: 3, motion: 'chase', t: 1 }), 'GRRRGGGRRRGG');
+check('stripes 1 swap t=0 ', row('stripes', { k: 1, motion: 'swap', t: 0 }), 'RGRGRGRGRGRG');
+check('stripes 3 colors   ', F.render('stripes',{n:9,pal:[R,G,B],t:0,k:3,motion:'still',st:{}}).list.map(name).join(''), 'RRRGGGBBB');
+check('theater t=0', row('theater', { t: 0 }), 'R--G--R--G--');
+check('theater t=1', row('theater', { t: 1 }), '-R--G--R--G-');
+const w0 = row('wipe', { t: 0 }), w10 = row('wipe', { t: 10 }), w20 = row('wipe', { t: 20 });
+check('wipe starts other color', w0, 'GGGGGGGGGGGG'); check('wipe midway', w10, 'RRRRRRGGGGGG'); check('wipe full', w20, 'RRRRRRRRRRRR');
+const comet = F.render('comet', { n: 20, pal: [R], t: 8, st: {} }).list; const lit = comet.map(c => Math.max(...c));
+check('comet head brightest at 8', String(lit[8] === Math.max(...lit) && lit[7] < lit[8] && lit[6] < lit[7] && lit[9] === 0), 'true');
+const sp = { life: null }; let st = {}; F.render('sparkle', { n: 50, pal: [R,G], st }); for (let i=0;i<5;i++) F.render('sparkle', { n: 50, pal: [R,G], st });
+check('sparkle some lights lit', String(st.life.filter(v=>v>0).length > 0), 'true');
+const rb = F.render('rainbowscroll', { n: 12, t: 0, st: {} }).list; check('rainbow first red', name(rb[0]), 'R');
+const gr = F.render('gradient', { n: 4, pal: [R,G], t: 0, st: {} }).list; check('gradient starts red, moves to green', String(gr[0][0] > gr[1][0] && gr[1][0] > gr[2][0]), 'true');
+const br = F.render('breathing', { pal: [R,G], t: 14, st: {} }); check('breathing peak', String(br.bri > 0.99 && name(br.solid)==='R'), 'true');
+check('breathing next color', name(F.render('breathing', { pal: [R,G], t: 28, st: {} }).solid), 'G');
+check('candycane', F.render('candycane',{n:12,t:0,st:{}}).list.map(c=>c[1]===0?'R':'W').join(''), 'RRRWWWRRRWWW');
+process.exit(bad?1:0);

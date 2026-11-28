@@ -46,7 +46,7 @@ async def main():
         for ch, b in w: print(ch, dec(b) if ch=='00' else 'PLAIN '+bytes(b).hex(' '))
         await page2.screenshot(path='shots/03-home-lights-mode.png', full_page=True)
         await page2.click('#runWhere button[data-v=phone]')
-        await page2.evaluate("document.getElementById('cnt').value=12; document.getElementById('cnt').dispatchEvent(new Event('change'))")
+        await page2.evaluate("var i=document.querySelector('.cntIn'); i.value=12; i.dispatchEvent(new Event('change'))")
         await page2.evaluate('window.__writes=[]')
         await page2.click('#altGo'); await page2.wait_for_timeout(4200)
         await page2.screenshot(path='shots/04-every-other.png', full_page=True)
