@@ -1,0 +1,486 @@
+(() => {
+'use strict';
+const P = window.IdealProtocol, U = P.UUIDS;
+const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+/* ---------- saved settings ---------- */
+const DEFAULTS = { power: false, color: [255, 0, 0], hue: 0, sat: 0, bri: 80,
+  palette: ['#ff0000', '#00ff00'], speed: 50, runWhere: 'phone', lightsStyle: 0, reverse: false,
+  musicStyle: 'pulse', sens: 60, onAt: '17:00', offAt: '23:00', onAtEn: false, offAtEn: false,
+  lightType: 'auto', deviceId: null, deviceName: null, preset: 'redgreen', sleepUntil: 0, fired: {} };
+let S;
+try { S = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('lightRemote') || '{}')); } catch { S = Object.assign({}, DEFAULTS); }
+const save = () => localStorage.setItem('lightRemote', JSON.stringify(S));
+
+/* ---------- helpers ---------- */
+const hex2rgb = (h) => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const rgb2hex = (c) => '#' + c.map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
+function hsv(h, s, v) { const f = (n) => { const k = (n + h / 60) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); }; return [f(5) * 255, f(3) * 255, f(1) * 255].map(Math.round); }
+const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+const swapSeconds = () => +(5 * Math.pow(0.04, (S.speed - 1) / 99)).toFixed(2); // 5 s (slow) .. 0.2 s (fast)
+let toastT; function toast(msg, ms = 2600) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), ms); }
+const NAMES = { '#ff0000': 'Red', '#00ff00': 'Green', '#ffffff': 'White', '#0000ff': 'Blue', '#ffb000': 'Gold' };
+
+/* ---------- Bluetooth ---------- */
+const B = { device: null, cmd: null, data: null, type: 'TYPE2', fw: '', connected: false, connecting: false, wantConnected: false, retry: 0, retryT: null };
+const hasBT = !!(navigator.bluetooth);
+
+function setStatus(state, text) {
+  const btn = $('connBtn'); btn.className = 'conn ' + state; $('connText').textContent = text;
+}
+function refreshStatus() {
+  if (!hasBT) return setStatus('off', 'Open in Chrome');
+  if (B.connected) return setStatus('on', 'Connected');
+  if (B.connecting) return setStatus('busy', B.retry ? 'Reconnecting…' : 'Connecting…');
+  setStatus('off', S.deviceName ? 'Connect' : 'Connect');
+}
+
+async function pickDevice() {
+  if (!hasBT) { toast('Bluetooth control needs Chrome on Android (or a desktop with Bluetooth).', 4500); return null; }
+  const dev = await navigator.bluetooth.requestDevice({
+    filters: [{ namePrefix: 'IDL-' }, { namePrefix: 'ISP-' }, { services: [U.SERVICE] }],
+    optionalServices: [U.SERVICE, '0000ffe0-0000-1000-8000-00805f9b34fb', '0000ae00-0000-1000-8000-00805f9b34fb']
+  });
+  return dev;
+}
+
+async function findChars(server) {
+  let svcs = [];
+  try { svcs = [await server.getPrimaryService(U.SERVICE)]; } catch { svcs = await server.getPrimaryServices(); }
+  let cmd = null, data = null, notify = null;
+  for (const s of svcs) {
+    try { cmd = cmd || await s.getCharacteristic(U.WRITE_CMD); } catch {}
+    try { data = data || await s.getCharacteristic(U.WRITE_DATA); } catch {}
+    try { notify = notify || await s.getCharacteristic(U.NOTIFY); } catch {}
+  }
+  if (!cmd) throw new Error('These lights do not look like iDeal LED lights.');
+  return { cmd, data, notify };
+}
+
+async function readFirmware(chars) {
+  for (const c of [chars.notify, chars.cmd, chars.data]) {
+    if (!c) continue;
+    try { const d = await c.getDescriptor(U.USER_DESC); const v = await d.readValue(); const s = new TextDecoder().decode(v).replace(/\0/g, '').trim(); if (s) return s; } catch {}
+  }
+  return '';
+}
+
+function attach(dev) {
+  if (B.device === dev) return;
+  B.device = dev;
+  dev.addEventListener('gattserverdisconnected', onDisconnect);
+}
+
+async function connectTo(dev, isRetry) {
+  attach(dev);
+  B.wantConnected = true; B.connecting = true; refreshStatus();
+  try {
+    const server = await dev.gatt.connect();
+    const chars = await findChars(server);
+    B.cmd = chars.cmd; B.data = chars.data;
+    if (chars.notify) { try { await chars.notify.startNotifications(); } catch {} } // some controllers want this before accepting commands
+    B.fw = await readFirmware(chars);
+    B.type = S.lightType === 'auto' ? P.detectType(B.fw) : S.lightType;
+    S.deviceId = dev.id; S.deviceName = dev.name || 'IDL lights'; save();
+    await sleep(1800); // controller re-applies its own last state ~1.5-2 s after connecting
+    B.connected = true; B.connecting = false; B.retry = 0; refreshStatus(); updateInfo();
+    if (!isRetry) toast('Connected to ' + S.deviceName);
+    if (anim.kind || music.on) { /* keep running effect */ }
+    else if (isRetry && lastAction) lastAction();
+  } catch (e) {
+    B.connecting = false; B.connected = false; refreshStatus();
+    if (!isRetry) toast(friendly(e), 4500);
+    scheduleRetry();
+  }
+}
+function friendly(e) {
+  const m = String(e && e.message || e);
+  if (/cancel/i.test(m)) return 'No lights picked.';
+  if (/out of range|unreachable|failed|timeout|network/i.test(m)) return 'Could not reach the lights. Make sure they are plugged in and close by.';
+  return m;
+}
+function onDisconnect() {
+  B.connected = false; B.cmd = B.data = null; refreshStatus();
+  if (B.wantConnected) scheduleRetry();
+}
+function scheduleRetry() {
+  if (!B.wantConnected || !B.device) return;
+  clearTimeout(B.retryT);
+  const wait = Math.min(15000, 1000 * Math.pow(2, B.retry++));
+  B.connecting = true; refreshStatus();
+  B.retryT = setTimeout(() => { if (!B.connected && B.wantConnected) connectTo(B.device, true); }, wait);
+}
+
+async function userConnect() {
+  if (B.connected) { toast('Connected to ' + S.deviceName + (B.fw ? ' (' + B.fw + ')' : '')); return true; }
+  try { const dev = await pickDevice(); if (!dev) return false; B.retry = 0; await connectTo(dev, false); return B.connected; }
+  catch (e) { toast(friendly(e), 4000); return false; }
+}
+
+// Silent reconnect to the remembered lights when the page opens (Chrome's getDevices, if available).
+async function autoReconnect() {
+  if (!hasBT || !S.deviceId || !navigator.bluetooth.getDevices) return;
+  try {
+    const devs = await navigator.bluetooth.getDevices();
+    const dev = devs.find(d => d.id === S.deviceId);
+    if (!dev) return;
+    attach(dev); B.wantConnected = true;
+    if (dev.watchAdvertisements) {
+      const ac = new AbortController();
+      dev.addEventListener('advertisementreceived', () => { ac.abort(); if (!B.connected && !B.connecting) connectTo(dev, true); }, { once: true });
+      try { await dev.watchAdvertisements({ signal: ac.signal }); } catch {}
+    }
+    connectTo(dev, true);
+  } catch {}
+}
+
+/* write queue: one GATT op at a time; streaming writes collapse so the newest color wins */
+const queue = []; let pumping = false;
+function send(steps, stream) {
+  if (!B.connected) return false;
+  if (stream) { for (let i = queue.length - 1; i >= 0; i--) if (queue[i].stream) queue.splice(i, 1); }
+  queue.push({ steps, stream }); pump(); return true;
+}
+async function pump() {
+  if (pumping) return; pumping = true;
+  while (queue.length && B.connected) {
+    const job = queue.shift();
+    for (const st of job.steps) {
+      try {
+        const ch = st.t === 'data' ? B.data : B.cmd; if (!ch) continue;
+        const bytes = st.t === 'cmd' ? await P.encryptBlock(st.b) : st.b;
+        if (ch.writeValueWithoutResponse) { try { await ch.writeValueWithoutResponse(bytes); } catch { await ch.writeValueWithResponse(bytes); } }
+        else await ch.writeValue(bytes);
+      } catch (e) { console.warn('write failed', e); }
+    }
+  }
+  queue.length = 0; pumping = false;
+}
+// Ensure connected; if not, start the connect flow from this tap.
+async function ready() { if (B.connected) return true; if (B.connecting) { toast('Still connecting…'); return false; } return userConnect(); }
+
+/* ---------- light actions ---------- */
+let lastAction = null;
+function setPowerUI() { $('powerBtn').classList.toggle('on', S.power); $('powerLabel').textContent = S.power ? 'Lights on' : 'Lights off'; }
+function sendColor(c, bri, stream = true) { return send(P.Cmd.color(c[0], c[1], c[2], bri == null ? S.bri : bri, B.type), stream); }
+function ensureOn() { if (!S.power) { S.power = true; save(); setPowerUI(); send(P.Cmd.power(true, B.type)); } }
+
+async function solid(c) {
+  stopAll(); S.color = c; save();
+  lastAction = () => { ensureOn(); sendColor(S.color, S.bri, false); };
+  if (await ready()) lastAction();
+  updateColorUI(); markPreset(null);
+}
+function startDeviceFx(id) {
+  stopAnim(); stopMusic(false);
+  S.lightsStyle = id; save(); current.kind = 'device';
+  lastAction = () => { ensureOn(); send(P.Cmd.effect(S.lightsStyle, { speed: S.speed, brightness: S.bri, reverse: S.reverse, palette: S.palette.map(hex2rgb) }, B.type)); };
+  lastAction(); renderRunning();
+  if (B.type === 'TYPE1') toast('Older lights use their own built-in colors for patterns.', 3500);
+}
+
+/* ---------- phone-driven animations ---------- */
+const anim = { kind: null, t: null, i: 0, phase: 0 };
+const current = { kind: null };
+let wakeLock = null;
+async function keepAwake(on) {
+  try {
+    if (on && !wakeLock && navigator.wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => wakeLock = null); }
+    if (!on && wakeLock) { wakeLock.release(); wakeLock = null; }
+  } catch {}
+}
+function needAwake() { return !!(anim.kind || music.on || S.sleepUntil > Date.now() || S.onAtEn || S.offAtEn); }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(needAwake()); });
+
+const FX = {
+  swap:    { name: 'Alternate', desc: 'Jump color to color' },
+  fade:    { name: 'Smooth fade', desc: 'Blend between colors' },
+  flash:   { name: 'Flash', desc: 'Blink each color' },
+  twinkle: { name: 'Twinkle', desc: 'Random colors' },
+  rainbow: { name: 'Rainbow', desc: 'Every color' },
+  candle:  { name: 'Candle', desc: 'Warm flicker' }
+};
+function startAnim(kind) {
+  stopAnim(); stopMusic(false);
+  anim.kind = kind; anim.i = 0; anim.phase = 0; current.kind = 'phone:' + kind;
+  lastAction = () => ensureOn();
+  if (B.connected) ensureOn();
+  keepAwake(true); tick(); renderRunning();
+}
+function stopAnim() { clearTimeout(anim.t); anim.kind = null; current.kind = null; renderRunning(); keepAwake(needAwake()); }
+function stopAll() { stopAnim(); stopMusic(false); }
+function tick() {
+  if (!anim.kind) return;
+  const pal = S.palette.map(hex2rgb), n = pal.length, sec = swapSeconds();
+  let wait = sec * 1000;
+  switch (anim.kind) {
+    case 'swap': sendColor(pal[anim.i % n]); anim.i++; break;
+    case 'flash': { const on = anim.phase % 2 === 0; sendColor(on ? pal[anim.i % n] : [0, 0, 0]); if (!on) anim.i++; anim.phase++; wait = Math.max(120, wait / 2); break; }
+    case 'twinkle': { let j; do { j = Math.floor(Math.random() * n); } while (n > 1 && j === anim.i); anim.i = j; sendColor(pal[j]); wait = wait * (0.4 + Math.random()); break; }
+    case 'fade': { const steps = Math.max(4, Math.round(sec * 8)); const a = pal[anim.i % n], b = pal[(anim.i + 1) % n]; sendColor(mix(a, b, anim.phase / steps)); anim.phase++; if (anim.phase > steps) { anim.phase = 0; anim.i++; } wait = sec * 1000 / steps; break; }
+    case 'rainbow': { anim.phase = (anim.phase + 6) % 360; sendColor(hsv(anim.phase, 1, 1)); wait = sec * 1000 / 12; break; }
+    case 'candle': { sendColor([255, 120 + Math.random() * 40, 10], S.bri * (0.55 + Math.random() * 0.45)); wait = 90 + Math.random() * 220; break; }
+  }
+  anim.t = setTimeout(tick, Math.max(80, wait));
+}
+
+/* ---------- hero: Red & Green ---------- */
+function heroRunning() { return current.kind === 'phone:swap' || current.kind === 'device'; }
+async function heroToggle() {
+  if (heroRunning()) { stopAll(); if (B.connected) sendColor(hex2rgb(S.palette[0]), S.bri, false); return; }
+  if (!(await ready())) return;
+  if (S.runWhere === 'lights') startDeviceFx(S.lightsStyle); else startAnim('swap');
+}
+function renderRunning() {
+  const run = heroRunning();
+  $('heroGo').textContent = run ? 'Stop' : 'Start';
+  $('heroGo').classList.toggle('running', run);
+  document.querySelectorAll('#phoneFx .fx').forEach(b => b.classList.toggle('sel', current.kind === 'phone:' + b.dataset.k));
+  document.querySelectorAll('#deviceFx .fx').forEach(b => b.classList.toggle('sel', current.kind === 'device' && +b.dataset.k === S.lightsStyle));
+  document.querySelectorAll('#lightsStyle .pill').forEach(b => b.classList.toggle('sel', +b.dataset.k === S.lightsStyle));
+}
+function paletteChanged() {
+  save(); renderChips(); renderFx();
+  if (current.kind === 'device') startDeviceFx(S.lightsStyle);
+}
+function renderChips() {
+  const box = $('heroChips'); box.innerHTML = '';
+  S.palette.forEach((h, i) => {
+    const b = document.createElement('button'); b.className = 'chip'; b.style.background = h; b.setAttribute('aria-label', 'Change color ' + (i + 1));
+    b.onclick = () => pickColor(h, (v) => { S.palette[i] = v; markPreset(null); paletteChanged(); });
+    if (S.palette.length > 2) { const x = document.createElement('span'); x.className = 'x'; x.textContent = '×'; x.onclick = (e) => { e.stopPropagation(); S.palette.splice(i, 1); markPreset(null); paletteChanged(); }; b.appendChild(x); }
+    box.appendChild(b);
+  });
+  if (S.palette.length < 7) { const a = document.createElement('button'); a.className = 'chip add'; a.textContent = '+'; a.setAttribute('aria-label', 'Add a color'); a.onclick = () => pickColor('#ffffff', (v) => { S.palette.push(v); markPreset(null); paletteChanged(); }); box.appendChild(a); }
+  const rg = S.palette.length === 2 && S.palette[0] === '#ff0000' && S.palette[1] === '#00ff00';
+  const pr = PRESETS.find(p => p.id === S.preset);
+  document.querySelector('.hero h2').textContent = rg ? 'Red & Green' : (pr && pr.kind !== 'solid' ? pr.name : 'Your colors');
+  $('heroSub').textContent = 'Swaps between ' + (S.palette.length === 2 ? 'these 2 colors' : 'these ' + S.palette.length + ' colors') + ' · tap one to change it';
+}
+function pickColor(start, cb) {
+  const inp = $('colorInput'); inp.value = start;
+  inp.oninput = null; inp.onchange = () => cb(inp.value.toLowerCase());
+  inp.click();
+}
+function renderSpeed() {
+  const s = swapSeconds();
+  const txt = S.runWhere === 'lights' && current.kind !== 'phone:swap' ? `${S.speed} of 100` : `every ${s < 1 ? s.toFixed(1) : s.toFixed(1)} s`;
+  $('speedOut').textContent = txt; $('speed2Out').textContent = `${S.speed} of 100 · every ${s.toFixed(1)} s`;
+  $('speed').value = S.speed; $('speed2').value = S.speed;
+}
+function renderRunWhere() {
+  document.querySelectorAll('#runWhere button').forEach(b => b.classList.toggle('sel', b.dataset.v === S.runWhere));
+  $('lightsStyleRow').classList.toggle('hidden', S.runWhere !== 'lights');
+  renderSpeed();
+}
+
+/* ---------- presets ---------- */
+const PRESETS = [
+  { id: 'redgreen', name: 'Red & Green', colors: ['#ff0000', '#00ff00'], kind: 'swap' },
+  { id: 'candy', name: 'Candy Cane', colors: ['#ff0000', '#ffffff'], kind: 'swap' },
+  { id: 'classic', name: 'Old-School Bulbs', colors: ['#ff0000', '#00ff00', '#0000ff', '#ffb000', '#ff00aa'], kind: 'twinkle' },
+  { id: 'xmas', name: 'Merry Mix', colors: ['#ff0000', '#00ff00', '#ffffff', '#ffb000'], kind: 'fade' },
+  { id: 'icy', name: 'Icy Winter', colors: ['#2050ff', '#ffffff', '#00e5ff'], kind: 'fade' },
+  { id: 'silent', name: 'Silent Night', colors: ['#1a2cff', '#7a00ff'], kind: 'fade', speed: 15 },
+  { id: 'warm', name: 'Warm White', colors: ['#ffaa50'], kind: 'solid' },
+  { id: 'fire', name: 'Fireplace', colors: ['#ff7a00', '#ff3c00'], kind: 'candle' }
+];
+function renderPresets() {
+  const box = $('presets'); box.innerHTML = '';
+  PRESETS.forEach(p => {
+    const b = document.createElement('button'); b.className = 'preset'; b.dataset.id = p.id;
+    b.innerHTML = `<span class="sw">${p.colors.map(c => `<i style="background:${c}"></i>`).join('')}</span><b>${p.name}</b>`;
+    b.onclick = () => applyPreset(p);
+    box.appendChild(b);
+  });
+  markPreset(S.preset);
+}
+function markPreset(id) { if (id !== undefined) { S.preset = id; save(); } document.querySelectorAll('.preset').forEach(b => b.classList.toggle('sel', b.dataset.id === S.preset)); }
+async function applyPreset(p) {
+  if (!(await ready())) return;
+  if (p.kind === 'solid') { await solid(hex2rgb(p.colors[0])); markPreset(p.id); return; }
+  S.palette = p.colors.slice(); if (p.speed) S.speed = p.speed;
+  markPreset(p.id); save(); renderChips(); renderSpeed(); renderFx();
+  if (p.kind === 'swap' && S.runWhere === 'lights') startDeviceFx(S.lightsStyle); else startAnim(p.kind);
+  toast(p.name + ' on');
+}
+
+/* ---------- effects tab ---------- */
+function renderFx() {
+  const pal = S.palette;
+  const box = $('phoneFx'); box.innerHTML = '';
+  Object.entries(FX).forEach(([k, f]) => {
+    const cols = k === 'rainbow' ? ['#f00', '#ff0', '#0f0', '#0ff', '#00f', '#f0f'] : k === 'candle' ? ['#ff7a00', '#ffb347', '#ff3c00'] : pal;
+    const b = document.createElement('button'); b.className = 'fx'; b.dataset.k = k;
+    b.innerHTML = `<span class="sw">${cols.map(c => `<i style="background:${c}"></i>`).join('')}</span><b>${f.name}</b><span class="sub">${f.desc}</span>`;
+    b.onclick = async () => { if (current.kind === 'phone:' + k) return stopAll(); if (await ready()) startAnim(k); };
+    box.appendChild(b);
+  });
+  const d = $('deviceFx'); d.innerHTML = '';
+  const ls = $('lightsStyle'); ls.innerHTML = '';
+  for (let i = 0; i <= P.MAX_EFFECT; i++) {
+    const b = document.createElement('button'); b.className = 'fx'; b.dataset.k = i; b.textContent = i + 1; b.setAttribute('aria-label', 'Light pattern ' + (i + 1));
+    b.onclick = async () => { if (await ready()) startDeviceFx(i); };
+    d.appendChild(b);
+    const c = document.createElement('button'); c.className = 'pill'; c.dataset.k = i; c.textContent = i + 1;
+    c.onclick = async () => { S.lightsStyle = i; save(); renderRunning(); if (heroRunning() || await ready()) startDeviceFx(i); };
+    ls.appendChild(c);
+  }
+  renderRunning();
+}
+
+/* ---------- colors tab ---------- */
+const SWATCHES = [['Red', '#ff0000'], ['Orange', '#ff6a00'], ['Gold', '#ffb000'], ['Yellow', '#ffee00'], ['Green', '#00ff00'], ['Teal', '#00ffaa'], ['Ice', '#00e5ff'], ['Blue', '#0030ff'], ['Purple', '#8000ff'], ['Pink', '#ff00aa'], ['Warm', '#ffaa50'], ['White', '#ffffff']];
+function renderSwatches() {
+  const box = $('swatches'); box.innerHTML = '';
+  SWATCHES.forEach(([n, h]) => { const b = document.createElement('button'); b.className = 'swatch'; b.style.background = h; b.textContent = n; b.onclick = () => solid(hex2rgb(h)); box.appendChild(b); });
+}
+function updateColorUI() {
+  $('colorPreview').style.background = rgb2hex(S.color);
+  $('hue').value = S.hue; $('sat').value = S.sat;
+  $('hueOut').innerHTML = '<span style="display:inline-block;width:22px;height:22px;border-radius:50%;vertical-align:middle;background:' + rgb2hex(hsv(S.hue, 1, 1)) + '"></span>'; $('satOut').textContent = S.sat + '% white';
+}
+let hueDebounce;
+function hueChanged() {
+  S.hue = +$('hue').value; S.sat = +$('sat').value;
+  const c = mix(hsv(S.hue, 1, 1), [255, 255, 255], S.sat / 100);
+  S.color = c.map(Math.round); updateColorUI(); save();
+  if (anim.kind || music.on || current.kind === 'device') stopAll();
+  clearTimeout(hueDebounce);
+  if (B.connected) { ensureOn(); sendColor(S.color); }
+  else hueDebounce = setTimeout(() => toast('Tap Connect at the top first'), 300);
+  markPreset(null);
+}
+
+/* ---------- brightness / speed ---------- */
+let fxDebounce;
+function briChanged(v) {
+  S.bri = +v; save(); $('bri').value = S.bri; $('bri2').value = S.bri;
+  $('briOut').textContent = S.bri + '%'; $('bri2Out').textContent = S.bri + '%';
+  if (!B.connected) return;
+  if (current.kind === 'device') { clearTimeout(fxDebounce); fxDebounce = setTimeout(() => startDeviceFx(S.lightsStyle), 250); }
+  else if (!anim.kind && !music.on) sendColor(S.color);
+}
+function speedChanged(v) {
+  S.speed = +v; save(); renderSpeed();
+  if (current.kind === 'device') { clearTimeout(fxDebounce); fxDebounce = setTimeout(() => startDeviceFx(S.lightsStyle), 250); }
+}
+
+/* ---------- music ---------- */
+const music = { on: false, ctx: null, stream: null, an: null, raf: null, avg: 0, last: 0, i: 0, lastSend: 0 };
+async function startMusic() {
+  if (!(await ready())) return;
+  try {
+    music.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+  } catch { toast('Microphone permission is needed for music mode.', 4000); return; }
+  stopAnim();
+  music.ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const src = music.ctx.createMediaStreamSource(music.stream);
+  music.an = music.ctx.createAnalyser(); music.an.fftSize = 1024; music.an.smoothingTimeConstant = 0.5;
+  src.connect(music.an);
+  music.on = true; music.avg = 0; current.kind = 'music'; ensureOn(); keepAwake(true);
+  $('musicBtn').textContent = 'Stop listening'; $('musicBtn').classList.add('running');
+  const buf = new Uint8Array(music.an.frequencyBinCount);
+  const loop = (t) => {
+    if (!music.on) return;
+    music.an.getByteFrequencyData(buf);
+    let bass = 0; for (let i = 1; i < 12; i++) bass += buf[i]; bass /= 11 * 255;   // ~40-500 Hz
+    const gain = 0.6 + (S.sens / 100) * 3.4;
+    const level = Math.min(1, bass * gain);
+    music.avg = music.avg * 0.95 + level * 0.05;
+    $('meterBar').style.width = Math.round(level * 100) + '%';
+    const pal = S.palette.map(hex2rgb);
+    const beat = level > 0.25 && level > music.avg * 1.35 && t - music.last > 180;
+    if (beat) { music.last = t; music.i = (music.i + 1) % pal.length; }
+    if (t - music.lastSend > 70) { // ~14 updates/s max over BLE
+      music.lastSend = t;
+      if (S.musicStyle === 'pulse') sendColor(pal[music.i], Math.max(4, Math.round(S.bri * (0.08 + 0.92 * level))));
+      else if (beat) sendColor(pal[music.i]);
+    }
+    music.raf = requestAnimationFrame(loop);
+  };
+  music.raf = requestAnimationFrame(loop);
+}
+function stopMusic(restore = true) {
+  if (!music.on) return;
+  music.on = false; cancelAnimationFrame(music.raf);
+  music.stream && music.stream.getTracks().forEach(t => t.stop()); music.ctx && music.ctx.close();
+  $('musicBtn').textContent = 'Start listening'; $('musicBtn').classList.remove('running'); $('meterBar').style.width = '0';
+  if (current.kind === 'music') current.kind = null;
+  keepAwake(needAwake());
+  if (restore && B.connected) sendColor(S.color, S.bri, false);
+}
+
+/* ---------- timers (in the app: the protocol has no known on-device timer) ---------- */
+async function setPower(on) {
+  S.power = on; save(); setPowerUI();
+  if (!on) stopAll();
+  send(P.Cmd.power(on, B.type));
+}
+function renderSleep() {
+  const box = $('sleepChips'); box.innerHTML = '';
+  [[15, '15 min'], [30, '30 min'], [60, '1 hour'], [120, '2 hours'], [0, 'Cancel']].forEach(([m, l]) => {
+    const b = document.createElement('button'); b.className = 'pill'; b.textContent = l;
+    b.onclick = () => { S.sleepUntil = m ? Date.now() + m * 60000 : 0; save(); keepAwake(needAwake()); sleepStatus(); toast(m ? `Lights will turn off in ${l}` : 'Timer cancelled'); };
+    box.appendChild(b);
+  });
+  sleepStatus();
+}
+function sleepStatus() {
+  const left = S.sleepUntil - Date.now();
+  $('sleepStatus').textContent = left > 0 ? `Turning off in ${Math.ceil(left / 60000)} min` : 'No timer set';
+}
+function checkTimers() {
+  const now = new Date();
+  if (S.sleepUntil && Date.now() >= S.sleepUntil) { S.sleepUntil = 0; save(); setPower(false); toast('Sleep timer: lights off'); }
+  const hm = now.toTimeString().slice(0, 5), day = now.toDateString();
+  if (S.onAtEn && hm === S.onAt && S.fired.on !== day) { S.fired.on = day; save(); setPower(true); if (lastAction) lastAction(); }
+  if (S.offAtEn && hm === S.offAt && S.fired.off !== day) { S.fired.off = day; save(); setPower(false); }
+  sleepStatus();
+}
+setInterval(checkTimers, 15000);
+
+function updateInfo() {
+  $('devInfo').textContent = S.deviceName ? `Lights: ${S.deviceName}${B.fw ? ' · firmware ' + B.fw : ''} · using ${B.type === 'TYPE1' ? 'older' : 'newer'} light commands` : 'No lights remembered yet.';
+}
+
+/* ---------- wire up ---------- */
+function bindSeg(id, key, after) {
+  document.querySelectorAll(`#${id} button`).forEach(b => b.onclick = () => { S[key] = b.dataset.v; save(); document.querySelectorAll(`#${id} button`).forEach(x => x.classList.toggle('sel', x === b)); after && after(); });
+  document.querySelectorAll(`#${id} button`).forEach(x => x.classList.toggle('sel', x.dataset.v === S[key]));
+}
+document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('active', x === b));
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + b.dataset.tab));
+  window.scrollTo(0, 0);
+});
+$('connBtn').onclick = userConnect;
+$('powerBtn').onclick = async () => { if (await ready()) setPower(!S.power); };
+$('heroGo').onclick = heroToggle;
+bindSeg('runWhere', 'runWhere', () => { renderRunWhere(); if (heroRunning()) { stopAll(); heroToggle(); } });
+bindSeg('musicStyle', 'musicStyle');
+$('speed').oninput = (e) => speedChanged(e.target.value);
+$('speed2').oninput = (e) => speedChanged(e.target.value);
+$('bri').oninput = (e) => briChanged(e.target.value);
+$('bri2').oninput = (e) => briChanged(e.target.value);
+$('hue').oninput = hueChanged; $('sat').oninput = hueChanged;
+$('reverse').checked = S.reverse; $('reverse').onchange = (e) => { S.reverse = e.target.checked; save(); if (current.kind === 'device') startDeviceFx(S.lightsStyle); };
+$('stopFx').onclick = () => { stopAll(); if (B.connected) sendColor(S.color, S.bri, false); };
+$('musicBtn').onclick = () => music.on ? stopMusic() : startMusic();
+$('sens').value = S.sens; $('sensOut').textContent = S.sens + '%';
+$('sens').oninput = (e) => { S.sens = +e.target.value; $('sensOut').textContent = S.sens + '%'; save(); };
+['onAt', 'offAt'].forEach(k => { $(k).value = S[k]; $(k).onchange = (e) => { S[k] = e.target.value; save(); }; });
+['onAtEn', 'offAtEn'].forEach(k => { $(k).checked = S[k]; $(k).onchange = (e) => { S[k] = e.target.checked; save(); keepAwake(needAwake()); if (e.target.checked) toast('Keep this page open for the timer to work'); }; });
+$('lightType').value = S.lightType; $('lightType').onchange = (e) => { S.lightType = e.target.value; save(); B.type = S.lightType === 'auto' ? P.detectType(B.fw) : S.lightType; updateInfo(); };
+$('forgetBtn').onclick = async () => {
+  B.wantConnected = false; clearTimeout(B.retryT); stopAll();
+  try { B.device && B.device.forget ? await B.device.forget() : B.device && B.device.gatt.disconnect(); } catch {}
+  B.device = null; B.connected = false; S.deviceId = S.deviceName = null; save(); refreshStatus(); updateInfo(); toast('Forgotten. Tap Connect to pick lights again.');
+};
+
+setPowerUI(); renderChips(); renderPresets(); renderFx(); renderSwatches(); renderSleep(); renderRunWhere(); updateColorUI(); briChanged(S.bri); updateInfo(); refreshStatus();
+if (!hasBT) toast('Open this page in Chrome on Android to control your lights.', 5000);
+autoReconnect();
+window.__lightRemote = { S, B, P, swapSeconds }; // for testing
+})();

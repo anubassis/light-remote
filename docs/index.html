@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d0f14">
+<title>Light Remote</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <div class="title">Light Remote</div>
+  <button id="connBtn" class="conn off" aria-live="polite"><span class="dot"></span><span id="connText">Connect</span></button>
+</header>
+
+<main>
+<!-- HOME -->
+<section id="tab-home" class="tab active">
+  <div class="powerRow">
+    <button id="powerBtn" class="power" aria-label="Turn lights on or off">
+      <svg viewBox="0 0 24 24" width="56" height="56"><path d="M12 3v9" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" fill="none"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" fill="none"/></svg>
+    </button>
+    <div id="powerLabel" class="powerLabel">Lights off</div>
+  </div>
+
+  <div class="card hero">
+    <div class="heroHead">
+      <div>
+        <h2>Red &amp; Green</h2>
+        <div class="sub" id="heroSub">Swaps between your colors</div>
+      </div>
+      <button id="heroGo" class="go">Start</button>
+    </div>
+    <div class="chips" id="heroChips"></div>
+    <label class="slider">
+      <span class="sl-top"><span>Speed</span><b id="speedOut"></b></span>
+      <input id="speed" type="range" min="1" max="100">
+      <span class="sl-ends"><span>Slow</span><span>Fast</span></span>
+    </label>
+    <div class="seg" id="runWhere" role="radiogroup">
+      <button data-v="phone">Crisp swap<small>phone keeps it going</small></button>
+      <button data-v="lights">On the lights<small>keeps going if you close this</small></button>
+    </div>
+    <div class="styleRow hidden" id="lightsStyleRow">
+      <span>Pattern on the lights</span>
+      <div class="chips small" id="lightsStyle"></div>
+    </div>
+  </div>
+
+  <label class="slider card">
+    <span class="sl-top"><span>Brightness</span><b id="briOut"></b></span>
+    <input id="bri" type="range" min="5" max="100">
+    <span class="sl-ends"><span>Dim</span><span>Bright</span></span>
+  </label>
+
+  <h3 class="sect">Christmas</h3>
+  <div class="presets" id="presets"></div>
+</section>
+
+<!-- COLORS -->
+<section id="tab-colors" class="tab">
+  <div class="preview" id="colorPreview"></div>
+  <div class="grid swatches" id="swatches"></div>
+  <label class="slider card">
+    <span class="sl-top"><span>Color</span><b id="hueOut"></b></span>
+    <input id="hue" type="range" min="0" max="359" class="hue">
+  </label>
+  <label class="slider card">
+    <span class="sl-top"><span>Softness</span><b id="satOut"></b></span>
+    <input id="sat" type="range" min="0" max="100">
+    <span class="sl-ends"><span>Rich color</span><span>White</span></span>
+  </label>
+  <label class="slider card">
+    <span class="sl-top"><span>Brightness</span><b id="bri2Out"></b></span>
+    <input id="bri2" type="range" min="5" max="100">
+    <span class="sl-ends"><span>Dim</span><span>Bright</span></span>
+  </label>
+</section>
+
+<!-- EFFECTS -->
+<section id="tab-effects" class="tab">
+  <p class="hint">Effects use the colors from the Home screen. Tap one to start it.</p>
+  <h3 class="sect">Run by this phone</h3>
+  <div class="grid two" id="phoneFx"></div>
+  <h3 class="sect">Built into the lights <small>(keep going after you close this)</small></h3>
+  <div class="grid five" id="deviceFx"></div>
+  <label class="slider card">
+    <span class="sl-top"><span>Speed</span><b id="speed2Out"></b></span>
+    <input id="speed2" type="range" min="1" max="100">
+    <span class="sl-ends"><span>Slow</span><span>Fast</span></span>
+  </label>
+  <label class="toggle card"><span>Run the pattern backwards</span><input type="checkbox" id="reverse"></label>
+  <button class="wide ghost" id="stopFx">Stop effect</button>
+</section>
+
+<!-- MUSIC -->
+<section id="tab-music" class="tab">
+  <div class="card center">
+    <div class="meter"><div id="meterBar"></div></div>
+    <button id="musicBtn" class="go big">Start listening</button>
+    <p class="hint">Uses your phone's microphone. Play music nearby and the lights follow the beat.</p>
+  </div>
+  <div class="seg" id="musicStyle">
+    <button data-v="pulse">Pulse<small>brightness follows the beat</small></button>
+    <button data-v="jump">Jump<small>new color on each beat</small></button>
+  </div>
+  <label class="slider card">
+    <span class="sl-top"><span>Sensitivity</span><b id="sensOut"></b></span>
+    <input id="sens" type="range" min="1" max="100">
+    <span class="sl-ends"><span>Loud music only</span><span>Quiet room</span></span>
+  </label>
+</section>
+
+<!-- TIMERS -->
+<section id="tab-timers" class="tab">
+  <div class="card">
+    <h2>Turn off in…</h2>
+    <div class="chips" id="sleepChips"></div>
+    <div class="sub" id="sleepStatus">No timer set</div>
+  </div>
+  <div class="card">
+    <h2>Every day</h2>
+    <label class="toggle"><span>Turn on at</span><input type="time" id="onAt"><input type="checkbox" id="onAtEn"></label>
+    <label class="toggle"><span>Turn off at</span><input type="time" id="offAt"><input type="checkbox" id="offAtEn"></label>
+    <p class="hint">These lights have no built-in timer, so this page has to stay open (the screen stays awake while a timer is set).</p>
+  </div>
+  <details class="card">
+    <summary>Extras</summary>
+    <label class="toggle"><span>Light type</span>
+      <select id="lightType"><option value="auto">Automatic</option><option value="TYPE2">Newer lights</option><option value="TYPE1">Older lights</option></select></label>
+    <div class="sub" id="devInfo"></div>
+    <button class="wide ghost" id="forgetBtn">Forget these lights</button>
+  </details>
+</section>
+</main>
+
+<nav class="tabs">
+  <button data-tab="home" class="active"><span>🏠</span>Home</button>
+  <button data-tab="colors"><span>🎨</span>Colors</button>
+  <button data-tab="effects"><span>✨</span>Effects</button>
+  <button data-tab="music"><span>🎵</span>Music</button>
+  <button data-tab="timers"><span>⏰</span>Timers</button>
+</nav>
+
+<div id="toast" class="toast"></div>
+<input type="color" id="colorInput" class="hiddenInput">
+<script src="protocol.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
