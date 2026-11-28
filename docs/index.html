@@ -70,11 +70,40 @@
     <p class="hint">Uses the two colors above. This one is run by your phone, so keep this page open.</p>
   </div>
 
+  <div class="card gd" id="gdCard">
+    <div class="heroHead">
+      <div><h2>Game Day</h2><div class="sub">Seahawks score &rarr; the lights flash</div></div>
+      <button id="gdGo" class="go">Turn on</button>
+    </div>
+    <div class="gdBody" id="gdBody">
+      <div class="gdLine" id="gdLine">Tap Turn on to follow the Seahawks</div>
+      <div class="gdScore" id="gdScore"></div>
+      <div class="sub" id="gdSub"></div>
+    </div>
+    <label class="toggle"><span>Dim pulse when the other team scores</span><input type="checkbox" id="gdOpp"></label>
+    <div class="seg">
+      <button id="gdTest">Test flash<small>touchdown</small></button>
+      <button id="gdTestFg">Test small flash<small>field goal</small></button>
+    </div>
+    <p class="hint">Checks the score every 15 s during a game. It lags TV by up to about a minute, and only works while this page is open.</p>
+  </div>
+
   <label class="slider card">
     <span class="sl-top"><span>Brightness</span><b id="briOut"></b></span>
     <input id="bri" type="range" min="5" max="100">
     <span class="sl-ends"><span>Dim</span><span>Bright</span></span>
   </label>
+
+  <h3 class="sect">Seahawks</h3>
+  <div class="card sea">
+    <div class="sw big"><i style="background:#002244"></i><i style="background:#69BE28"></i><i style="background:#A5ACAF"></i></div>
+    <div class="sub">Navy, Action Green, Wolf Gray</div>
+    <div class="dots" id="seaDots"></div>
+    <div class="seg">
+      <button id="seaSwap">Navy &amp; Green<small>swap back and forth</small></button>
+      <button id="seaAlt">Every other light<small>navy and green</small></button>
+    </div>
+  </div>
 
   <h3 class="sect">Christmas</h3>
   <div class="presets" id="presets"></div>

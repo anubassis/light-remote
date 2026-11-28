@@ -8,13 +8,15 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const DEFAULTS = { power: false, color: [255, 0, 0], hue: 0, sat: 0, bri: 80,
   palette: ['#ff0000', '#00ff00'], speed: 50, runWhere: 'phone', lightsStyle: 0, reverse: false,
   musicStyle: 'pulse', sens: 60, onAt: '17:00', offAt: '23:00', onAtEn: false, offAtEn: false,
-  lightType: 'auto', lampCount: 50, gentle: false, deviceId: null, deviceName: null, preset: 'redgreen', sleepUntil: 0, fired: {} };
+  lightType: 'auto', gameDay: false, gdOpp: true, lampCount: 50, gentle: false, deviceId: null, deviceName: null, preset: 'redgreen', sleepUntil: 0, fired: {} };
 let S;
 try { S = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('lightRemote') || '{}')); } catch { S = Object.assign({}, DEFAULTS); }
 const save = () => localStorage.setItem('lightRemote', JSON.stringify(S));
 
 /* ---------- helpers ---------- */
-const hex2rgb = (h) => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const LED_NAVY = [0, 110, 255]; // official navy #002244 is nearly invisible on RGB LEDs; same hue, full brightness
+const hex2rgb = (h) => h.toLowerCase() === '#002244' ? LED_NAVY.slice() : [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const hexRaw = (h) => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
 const rgb2hex = (c) => '#' + c.map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
 function hsv(h, s, v) { const f = (n) => { const k = (n + h / 60) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); }; return [f(5) * 255, f(3) * 255, f(1) * 255].map(Math.round); }
 const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
@@ -164,7 +166,8 @@ async function ready() { if (B.connected) return true; if (B.connecting) { toast
 /* ---------- light actions ---------- */
 let lastAction = null;
 function setPowerUI() { $('powerBtn').classList.toggle('on', S.power); $('powerLabel').textContent = S.power ? 'Lights on' : 'Lights off'; }
-function sendColor(c, bri, stream = true) { return send(P.Cmd.color(c[0], c[1], c[2], bri == null ? S.bri : bri, B.type), stream); }
+let flashLock = false;
+function sendColor(c, bri, stream = true) { if (flashLock) return false; return send(P.Cmd.color(c[0], c[1], c[2], bri == null ? S.bri : bri, B.type), stream); }
 function ensureOn() { if (!S.power) { S.power = true; save(); setPowerUI(); send(P.Cmd.power(true, B.type)); } }
 
 async function solid(c) {
@@ -191,7 +194,7 @@ async function keepAwake(on) {
     if (!on && wakeLock) { wakeLock.release(); wakeLock = null; }
   } catch {}
 }
-function needAwake() { return !!(anim.kind || music.on || S.sleepUntil > Date.now() || S.onAtEn || S.offAtEn); }
+function needAwake() { return !!(S.gameDay || anim.kind || music.on || S.sleepUntil > Date.now() || S.onAtEn || S.offAtEn); }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(needAwake()); });
 
 const FX = {
@@ -213,7 +216,8 @@ function startAnim(kind) {
 function stopAnim() { clearTimeout(anim.t); anim.kind = null; current.kind = null; renderRunning(); keepAwake(needAwake()); }
 function stopAll() { stopAnim(); stopMusic(false); }
 function tick() {
-  if (!anim.kind) return;
+  if (!anim.kind || flashLock) return;
+  clearTimeout(anim.t);
   const pal = S.palette.map(hex2rgb), n = pal.length, sec = swapSeconds();
   let wait = sec * 1000;
   switch (anim.kind) {
@@ -460,6 +464,126 @@ function updateInfo() {
   $('devInfo').textContent = S.deviceName ? `Lights: ${S.deviceName}${B.fw ? ' · firmware ' + B.fw : ''} · using ${B.type === 'TYPE1' ? 'older' : 'newer'} light commands` : 'No lights remembered yet.';
 }
 
+
+/* ---------- Seahawks theme ---------- */
+const SEA = { navy: '#002244', green: '#69be28', gray: '#a5acaf' };
+function renderSea() {
+  const box = $('seaDots'); box.innerHTML = '';
+  [['Navy', SEA.navy], ['Green', SEA.green], ['Gray', SEA.gray]].forEach(([n, c]) => {
+    const b = document.createElement('button'); b.style.background = c; b.textContent = n; b.setAttribute('aria-label', 'Solid ' + n);
+    b.onclick = () => solid(hex2rgb(c)); box.appendChild(b);
+  });
+}
+async function seaPattern(kind) {
+  if (!(await ready())) return;
+  S.palette = [SEA.navy, SEA.green]; markPreset(null); save(); renderChips(); renderFx();
+  if (kind === 'alt') { if (B.type === 'TYPE1') toast('Older lights may not support this one.', 4000); startAnim('alt'); }
+  else if (S.runWhere === 'lights') startDeviceFx(S.lightsStyle); else startAnim('swap');
+}
+
+/* ---------- Game Day: live Seahawks score from ESPN's public scoreboard ---------- */
+const ESPN = 'https://site.api.espn.com/apis/site/v2/sports/football/nfl/';
+const GD = { game: null, last: null, timer: null, busy: false, queue: [], pollOverride: +new URLSearchParams(location.search).get('poll') || 0 };
+function parseGame(ev) {
+  const comp = ev.competitions[0], st = comp.status || ev.status || {}, ty = st.type || {};
+  const sea = comp.competitors.find(c => c.team.abbreviation === 'SEA'), opp = comp.competitors.find(c => c.team.abbreviation !== 'SEA');
+  if (!sea || !opp) return null;
+  const sc = (c) => { const s = c.score; const v = s && typeof s === 'object' ? (s.value != null ? s.value : s.displayValue) : s; const n = parseInt(v, 10); return isNaN(n) ? 0 : n; };
+  const per = st.period || 0;
+  return { id: ev.id, state: ty.state || 'pre', name: ty.name || '', sea: sc(sea), opp: sc(opp), oppAbbr: opp.team.abbreviation, home: sea.homeAway === 'home',
+    period: per, clock: st.displayClock || '', date: ev.date, detail: ty.shortDetail || '' };
+}
+async function fetchJSON(path) { const r = await fetch(ESPN + path); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }
+async function getSeahawksGame() {
+  const sb = await fetchJSON('scoreboard');
+  const ev = (sb.events || []).find(e => e.shortName && /\bSEA\b/.test(e.shortName));
+  if (ev) return parseGame(ev);
+  // bye week or not on this week's board: use the team schedule (CORS-enabled) to find the next game
+  const sc = await fetchJSON('teams/sea/schedule');
+  const next = (sc.events || []).find(e => { const t = e.competitions[0].status.type; return t.state !== 'post'; });
+  return next ? parseGame(next) : null;
+}
+function classify(d) { return d >= 6 ? 'td' : d >= 2 ? 'small' : null; } // 6+ touchdown (7/8 with PAT), 2-5 safety/2-pt/field goal, 1 = extra point (no flash)
+function processGame(g) {
+  GD.game = g; renderGame();
+  if (!g) return;
+  const L = GD.last;
+  if (L && L.id === g.id && g.state === 'in') {
+    const ds = g.sea - L.sea, dopp = g.opp - L.opp;
+    if (ds > 0) { const k = classify(ds); if (k) flash(k); }
+    else if (dopp > 0 && S.gdOpp && classify(dopp)) flash('opp');
+  }
+  GD.last = { id: g.id, sea: g.sea, opp: g.opp };
+}
+function gamePeriod(g) { return g.name === 'STATUS_HALFTIME' ? 'Halftime' : g.state === 'in' ? (g.period > 4 ? 'OT' : 'Q' + g.period) + ' · ' + g.clock : ''; }
+function renderGame() {
+  const g = GD.game, line = $('gdLine'), score = $('gdScore'), sub = $('gdSub');
+  if (!S.gameDay) { line.textContent = 'Tap Turn on to follow the Seahawks'; score.textContent = ''; sub.textContent = ''; return; }
+  if (!g) { line.textContent = 'No Seahawks game found'; score.textContent = ''; sub.textContent = ''; return; }
+  const matchup = g.home ? `${g.oppAbbr} at Seattle` : `Seattle at ${g.oppAbbr}`;
+  if (g.state === 'pre') {
+    line.textContent = 'Next game: ' + matchup;
+    score.textContent = ''; sub.textContent = new Date(g.date).toLocaleString([], { weekday: 'long', hour: 'numeric', minute: '2-digit' });
+  } else {
+    line.textContent = g.state === 'in' ? 'Live now: ' + matchup : 'Final: ' + matchup;
+    score.innerHTML = `<em>SEA ${g.sea}</em> &ndash; ${g.oppAbbr} ${g.opp}`;
+    sub.textContent = g.state === 'in' ? gamePeriod(g) : (g.sea > g.opp ? 'Seahawks win!' : g.sea < g.opp ? 'Seahawks lose' : 'Tie');
+  }
+}
+function nextPollMs(g) {
+  if (GD.pollOverride) return GD.pollOverride * 1000;
+  if (!g) return 30 * 60e3;
+  if (g.state === 'in') return 15e3;
+  if (g.state === 'pre') { const m = new Date(g.date) - Date.now(); return m < 3600e3 ? 30e3 : m < 6 * 3600e3 ? 120e3 : 600e3; }
+  return 600e3; // final
+}
+async function gdPoll() {
+  clearTimeout(GD.timer);
+  if (!S.gameDay) return;
+  try { processGame(await getSeahawksGame()); }
+  catch (e) { $('gdSub').textContent = 'Could not reach the score service. Trying again…'; console.warn(e); }
+  GD.timer = setTimeout(gdPoll, nextPollMs(GD.game));
+}
+function setGameDay(on) {
+  S.gameDay = on; save(); GD.last = null;
+  $('gdGo').textContent = on ? 'Turn off' : 'Turn on'; $('gdGo').classList.toggle('running', on);
+  keepAwake(needAwake()); renderGame();
+  if (on) { $('gdLine').textContent = 'Checking the score…'; gdPoll(); } else clearTimeout(GD.timer);
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.gameDay) gdPoll(); });
+
+/* flashes: take over the lights, then put everything back */
+const FLASH = { td: { ms: 10000, step: 220, bri: 100 }, small: { ms: 4000, step: 330, bri: 100 } };
+let flashing = false;
+async function flash(kind) {
+  if (flashing || !B.connected) return false;
+  flashing = true; flashLock = true;
+  const wasOn = S.power, prev = { anim: anim.kind, device: current.kind === 'device', music: music.on };
+  clearTimeout(anim.t);
+  const cols = [hex2rgb(SEA.navy), hex2rgb(SEA.green)];
+  try {
+    if (!wasOn) await send1(P.Cmd.power(true, B.type));
+    if (kind === 'opp') {
+      const base = S.color; // short dim pulse in the current look
+      for (let i = 0; i < 2; i++) { await send1(P.Cmd.color(base[0], base[1], base[2], 12, B.type)); await sleep(450); await send1(P.Cmd.color(base[0], base[1], base[2], S.bri, B.type)); await sleep(450); }
+    } else {
+      const f = FLASH[kind], t0 = Date.now(); let i = 0;
+      while (Date.now() - t0 < f.ms && B.connected) { const c = cols[i++ % 2]; await send1(P.Cmd.color(c[0], c[1], c[2], f.bri, B.type)); await sleep(f.step); }
+    }
+  } catch (e) { console.warn('flash failed', e); }
+  flashLock = false; flashing = false;
+  // back to what it was doing
+  if (B.connected) {
+    if (prev.anim) { clearTimeout(anim.t); tick(); }
+    else if (prev.device) { send(P.Cmd.effect(S.lightsStyle, { speed: S.speed, brightness: S.bri, reverse: S.reverse, palette: S.palette.map(hex2rgb) }, B.type)); }
+    else if (!prev.music) { sendColor(S.color, S.bri, false); }
+    if (!wasOn) { S.power = false; setPowerUI(); await send1(P.Cmd.power(false, B.type)); }
+  }
+  return true;
+}
+async function send1(steps) { send(steps, false); await idle(); }
+async function testFlash(kind) { if (!B.connected) { toast('Tap Connect at the top first'); return; } flash(kind); }
+
 /* ---------- wire up ---------- */
 function bindSeg(id, key, after) {
   document.querySelectorAll(`#${id} button`).forEach(b => b.onclick = () => { S[key] = b.dataset.v; save(); document.querySelectorAll(`#${id} button`).forEach(x => x.classList.toggle('sel', x === b)); after && after(); });
@@ -505,8 +629,15 @@ $('forgetBtn').onclick = async () => {
   B.device = null; B.connected = false; S.deviceId = S.deviceName = null; save(); refreshStatus(); updateInfo(); toast('Forgotten. Tap Connect to pick lights again.');
 };
 
+$('gdGo').onclick = () => setGameDay(!S.gameDay);
+$('gdOpp').checked = S.gdOpp; $('gdOpp').onchange = (e) => { S.gdOpp = e.target.checked; save(); };
+$('gdTest').onclick = () => testFlash('td'); $('gdTestFg').onclick = () => testFlash('small');
+$('seaSwap').onclick = () => seaPattern('swap'); $('seaAlt').onclick = () => seaPattern('alt');
+renderSea();
 setPowerUI(); renderChips(); renderPresets(); renderFx(); renderSwatches(); renderSleep(); renderRunWhere(); updateColorUI(); briChanged(S.bri); updateInfo(); refreshStatus();
 if (!hasBT) toast('Open this page in Chrome on Android to control your lights.', 5000);
 autoReconnect();
+if (S.gameDay) setGameDay(true);
+window.__gameDay = { GD, processGame, parseGame, flash, classify };
 window.__lightRemote = { S, B, P, swapSeconds }; // for testing
 })();
