@@ -18,3 +18,10 @@ vector test live in `ref/smartdawn/` on the build machine (not published here).
 
 Tests: `node curtain-vectors.cjs` (byte-for-byte against protobufjs + p2p.proto and the app's own restore encoder; needs `npm i protobufjs` in /tmp/pbjs),
 `python3 curtain-test.py` (mocked curtain + string end to end).
+
+## House preview
+The top of Home shows a night-time house. The string lights are dots along the roofline (or roof + eaves, or around the door, picked in the full-screen view; the dot count is "Lights on your string"), and the curtain is a glowing grid in the front window. Tap it to go full screen.
+- It works with nothing connected: every effect, stripe, theme, swap, Game Day flash, touchdown animation and curtain frame is drawn from the exact same frames the app sends to the lights.
+- Built-in patterns that run inside the lights (the string's "On the lights" patterns, curtain scenes, curtain scrolling words and color cycle) cannot be read back, so they are simulated and tagged "approximate".
+- Performance: static scenery is pre-rendered, drawing is capped at 20 to 30 fps, adapts down on slow phones, and pauses when hidden or on another tab.
+- Code: `docs/preview.js`; hooks in `docs/app.js` (`pvStr`, `pvCur`, `cColor` and friends). Test: `preview-test.py`.

@@ -23,6 +23,18 @@
 <main>
 <!-- HOME -->
 <section id="tab-home" class="tab active">
+  <div class="pv" id="pv">
+    <canvas id="pvCanvas" role="img" aria-label="Preview of your house lights"></canvas>
+    <div class="pvTop"><span class="pvLive" id="pvLive">Preview only</span><span class="pvApprox hidden" id="pvApprox">approximate</span></div>
+    <button class="pvExpand" id="pvExpand" aria-label="Show preview full screen">&#x26F6;</button>
+    <div class="pvPanel" id="pvPanel">
+      <div class="pvSeg" id="pvLayout" role="radiogroup" aria-label="Where the string lights go">
+        <button data-v="roof">Roofline</button><button data-v="eaves">Roof + eaves</button><button data-v="door">Around door</button>
+      </div>
+      <div class="count"><span>Lights on your string</span><div class="stepper"><button class="cntDn" aria-label="Fewer">&minus;</button><input class="cntIn" type="number" inputmode="numeric" min="2" max="300"><button class="cntUp" aria-label="More">+</button></div></div>
+      <button class="go big" id="pvClose">Close</button>
+    </div>
+  </div>
   <div class="powerRow">
     <button id="powerBtn" class="power" aria-label="Turn lights on or off">
       <svg viewBox="0 0 24 24" width="56" height="56"><path d="M12 3v9" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" fill="none"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" fill="none"/></svg>
@@ -252,6 +264,7 @@
 <input type="color" id="colorInput" class="hiddenInput">
 <script src="protocol.js"></script>
 <script src="curtain.js"></script>
+<script src="preview.js"></script>
 <script src="effects.js"></script>
 <script src="app.js"></script>
 </body>

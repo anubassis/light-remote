@@ -5,13 +5,18 @@ const $ = (id) => document.getElementById(id);
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 /* ---------- saved settings ---------- */
-const DEFAULTS = { power: false, color: [255, 0, 0], hue: 0, sat: 0, bri: 80,
+const DEFAULTS = { pvLayout: 'roof', curDims: null, power: false, color: [255, 0, 0], hue: 0, sat: 0, bri: 80,
   palette: ['#ff0000', '#00ff00'], speed: 50, runWhere: 'phone', lightsStyle: 0, reverse: false,
   musicStyle: 'pulse', sens: 60, onAt: '17:00', offAt: '23:00', onAtEn: false, offAtEn: false,
   lightType: 'auto', gameDay: false, gdOpp: true, lampCount: 50, stripeK: 1, stripeMotion: 'swap', theme: null, gentle: false, deviceId: null, deviceName: null, target: 'string', curtainId: null, curtainName: null, ctText: 'GO HAWKS', ctStyle: 'hawks', preset: 'redgreen', sleepUntil: 0, fired: {} };
 let S;
 try { S = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('lightRemote') || '{}')); } catch { S = Object.assign({}, DEFAULTS); }
 const save = () => localStorage.setItem('lightRemote', JSON.stringify(S));
+
+/* ---------- house preview ---------- */
+const PV = window.HousePreview($('pvCanvas'), { onLabel: (l) => { $('pvApprox').classList.toggle('hidden', !l); $('pvApprox').textContent = l ? 'approximate · ' + l : 'approximate'; } });
+const pvStr = (st) => { if (toStr()) PV.string(st); };
+const pvCur = (st) => { if (toCur()) PV.curtain(st); };
 
 /* ---------- helpers ---------- */
 const hexRaw = (h) => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
@@ -42,6 +47,10 @@ function refreshStatus() {
     if (t === 'curtain') { b.classList.toggle('live', C.connected); b.classList.toggle('busy', !C.connected && C.connecting); }
   });
   renderCurtain();
+  PV.targets(toStr(), toCur());
+  const live = (toStr() ? B.connected : true) && (toCur() ? C.connected : true) && anyConn();
+  $('pvLive').textContent = live ? 'Live on your lights' : anyConn() ? 'Live on some lights' : 'Preview only';
+  $('pvLive').dataset.live = anyConn() ? '1' : '';
   if (!hasBT) return setStatus('off', 'Open in Chrome');
   const wantS = toStr(), wantC = toCur();
   const missing = (wantS && !B.connected) || (wantC && !C.connected);
@@ -103,8 +112,9 @@ async function connectTo(dev, isRetry) {
     await sleep(1800); // controller re-applies its own last state ~1.5-2 s after connecting
     B.connected = true; B.connecting = false; B.retry = 0; refreshStatus(); updateInfo();
     if (!isRetry) toast('Connected to ' + S.deviceName);
+    if (pend.str && S.power) { send(P.Cmd.power(true, B.type)); } pend.str = false;
     if (anim.kind || music.on) { /* keep running effect */ }
-    else if (isRetry && lastAction) lastAction();
+    else if (lastAction) lastAction();
   } catch (e) {
     B.connecting = false; B.connected = false; refreshStatus();
     if (!isRetry) toast(friendly(e), 4500);
@@ -146,11 +156,12 @@ async function userConnect(kind) {
     B.retry = 0; await connectTo(dev, false); return B.connected;
   } catch (e) { toast(friendly(e), 4000); return false; }
 }
+const userTapConnect = (k) => { noPrompt = false; return userConnect(k); };
 
 /* ---------- SmartDawn curtain ---------- */
 const C = new CP.CurtainDevice({
   onStatus: () => refreshStatus(),
-  onInfo: (i) => { if (i.power != null) C.on = !!i.power; renderCurtain(); updateInfo(); },
+  onInfo: (i) => { if (i.power != null) C.on = !!i.power; if (i.width > 1 && i.height > 1) { S.curDims = { W: i.width, H: i.height }; save(); PV.grid(i.width, i.height); } renderCurtain(); updateInfo(); },
   onEffects: () => renderScenes(),
   onPower: (on) => { C.on = on; },
   askPassword: async () => window.prompt('These curtain lights have a password set in the SmartDawn app. Enter it:') || ''
@@ -165,8 +176,10 @@ async function connectCurtain(dev, isRetry) {
     C.retry = 0; refreshStatus(); updateInfo();
     if (!isRetry) toast('Connected to the curtain' + (C.gridReady ? ` (${C.info.width} × ${C.info.height} lights)` : ''));
     if (C.info && !C.gridReady) toast('The curtain did not report its size, so grid effects are off. Colors and scenes still work.', 5000);
-    if (isRetry && C.last) C.replay();
+    if (pend.cur && S.power && !C.on) { C.on = true; C.power(true); } pend.cur = false;
+    if (isRetry && curLast) curLast();
     else if (anim.kind && PX.has(anim.kind)) refreshPx();
+    else if (!isRetry && lastAction) lastAction();
   } catch (e) {
     refreshStatus();
     if (!isRetry) toast(/service/i.test(String(e && e.message)) ? 'That does not look like SmartDawn curtain lights.' : friendly(e), 4500);
@@ -243,24 +256,42 @@ async function pump() {
   queue.length = 0; pumping = false; idleWaiters.splice(0).forEach(r => r());
 }
 // Ensure connected; if not, start the connect flow from this tap.
+// Starting something never needs the lights: the house preview runs regardless. We offer to connect once; if that is
+// cancelled (or Bluetooth is not available) it stays a preview until Connect is tapped.
+let noPrompt = false;
 async function ready() {
-  if (anyConn()) return true;
-  if ((toStr() && B.connecting) || (toCur() && C.connecting)) { toast('Still connecting…'); return false; }
-  return userConnect();
+  if (anyConn() || !hasBT) return true;
+  if ((toStr() && B.connecting) || (toCur() && C.connecting)) return true;
+  if (!noPrompt) { const ok = await userConnect(); if (!ok) noPrompt = true; }
+  return true;
 }
+const pend = { str: false, cur: false }; // lights that should be switched on once they connect
 
 /* ---------- light actions ---------- */
 let lastAction = null;
-function setPowerUI() { $('powerBtn').classList.toggle('on', S.power); $('powerLabel').textContent = S.power ? 'Lights on' : 'Lights off'; }
+function setPowerUI() { PV.power(S.power); $('powerBtn').classList.toggle('on', S.power); $('powerLabel').textContent = S.power ? 'Lights on' : 'Lights off'; }
 let flashLock = false;
 function sendColor(c, bri, stream = true) {
   if (flashLock) return false;
-  if (curOn()) curColor(c, bri, stream);
-  return send(P.Cmd.color(c[0], c[1], c[2], bri == null ? S.bri : bri, B.type), stream);
+  if (toCur()) curColor(c, bri, stream);
+  return sendStrColor(c, bri, stream);
 }
+function sendStrColor(c, bri, stream = true) { const b = bri == null ? S.bri : bri; pvStr({ solid: c, bri: b }); return send(P.Cmd.color(c[0], c[1], c[2], b, B.type), stream); }
+// Curtain commands: each one updates the house preview, and is sent to the curtain only when it is connected.
+let curLast = null;
+function cColor(rgb, stream = true) { curLast = () => cColor(rgb, false); pvCur({ solid: rgb }); if (curOn()) C.color(rgb, stream); }
+function cColors(list, ms, mode = 3) { curLast = () => cColors(list, ms, mode); pvCur({ cycle: { colors: list, ms, mode } }); if (curOn()) C.colors(list, ms, mode); }
+function cScene(e) { curLast = () => cScene(e); pvCur({ scene: { title: e.title, idx: e.id | 0 } }); if (curOn()) C.scene(e); }
+function cFrame(px, W, H) { pvCur({ frame: { W, H, px } }); if (curOn()) C.frame(px); }
+function cText(o) { curLast = () => cText(o); pvCur({ text: o }); if (curOn()) C.text(o); }
+function curGrid() { return C.gridReady ? { W: C.info.width, H: C.info.height } : (S.curDims || { W: 30, H: 30 }); }
+const gridOk = () => !C.connected || C.gridReady; // preview assumes a grid until a real curtain says otherwise
 // The curtain has its own brightness setting, so a lower "bri" (pulses, breathing) is applied by darkening the color.
-function curColor(c, bri, stream = true) { const f = bri == null ? 1 : Math.max(0, Math.min(1, bri / Math.max(1, S.bri))); return C.color(c.map(v => v * f), stream); }
-function ensureOn() { if (!S.power) { S.power = true; save(); setPowerUI(); send(P.Cmd.power(true, B.type)); } if (curOn() && !C.on) { C.on = true; C.power(true); } }
+function curColor(c, bri, stream = true) { const f = bri == null ? 1 : Math.max(0, Math.min(1, bri / Math.max(1, S.bri))); return cColor(c.map(v => v * f), stream); }
+function ensureOn() {
+  if (toStr() && !strOn()) pend.str = true; if (toCur() && !curOn()) pend.cur = true;
+  if (!S.power) { S.power = true; save(); setPowerUI(); send(P.Cmd.power(true, B.type)); } if (curOn() && !C.on) { C.on = true; C.power(true); }
+}
 
 async function solid(c) {
   stopAll(); S.color = c; save();
@@ -268,10 +299,16 @@ async function solid(c) {
   if (await ready()) lastAction();
   updateColorUI(); markPreset(null);
 }
+// Built-in pattern on the string lights: the preview can only approximate it.
+function sendDeviceFx() {
+  pvStr({ sim: { id: S.lightsStyle, pal: S.palette.map(hex2rgb), speed: S.speed, reverse: S.reverse }, bri: S.bri });
+  send(P.Cmd.effect(S.lightsStyle, { speed: S.speed, brightness: S.bri, reverse: S.reverse, palette: S.palette.map(hex2rgb) }, B.type));
+  if (toCur()) cColors(S.palette.map(hex2rgb), swapSeconds() * 1000, 3);
+}
 function startDeviceFx(id) {
   stopAnim(); stopMusic(false);
   S.lightsStyle = id; save(); current.kind = 'device';
-  lastAction = () => { ensureOn(); send(P.Cmd.effect(S.lightsStyle, { speed: S.speed, brightness: S.bri, reverse: S.reverse, palette: S.palette.map(hex2rgb) }, B.type)); if (curOn()) C.colors(S.palette.map(hex2rgb), swapSeconds() * 1000, 3); };
+  lastAction = () => { ensureOn(); sendDeviceFx(); };
   lastAction(); renderRunning();
   if (strOn() && B.type === 'TYPE1') toast('Older lights use their own built-in colors for patterns.', 3500);
 }
@@ -303,7 +340,7 @@ function startAnim(kind) {
   stopAnim(); stopMusic(false);
   anim.kind = kind; anim.i = 0; anim.phase = 0; anim.st = {}; anim.gen++; current.kind = 'phone:' + kind;
   lastAction = () => ensureOn();
-  if (anyConn()) ensureOn();
+  ensureOn();
   keepAwake(true); tick(); renderRunning();
 }
 function startPx(kind) {
@@ -335,9 +372,9 @@ function pixelTick() {
   const ctx = { n: S.lampCount, pal: S.palette.map(hex2rgb), t: anim.phase++, k: S.stripeK, motion: S.stripeMotion, st: anim.st };
   const r = PixelFx.render(kind, ctx);
   const t0 = performance.now();
-  if (r.solid) send(P.Cmd.color(r.solid[0], r.solid[1], r.solid[2], Math.max(3, S.bri * r.bri), B.type), true);
-  else send(P.Cmd.pixels(r.list, S.bri, S.gentle), true);
-  if (curOn()) curtainPixels(kind, ctx);
+  if (r.solid) sendStrColor(r.solid, Math.max(3, S.bri * r.bri), true);
+  else { pvStr({ list: r.list, bri: S.bri }); send(P.Cmd.pixels(r.list, S.bri, S.gentle), true); }
+  if (toCur()) curtainPixels(kind, ctx);
   drawStrip(ctx.t);
   const step = PixelFx.stepSeconds(kind, ctx, swapSeconds()) * 1000;
   if (!step) { PXS.limited = false; noteLimit(); return; }           // "Still": painted once
@@ -360,7 +397,7 @@ let pxDebounce; const refreshPxSoon = () => { clearTimeout(pxDebounce); pxDeboun
 /* ---------- hero: Red & Green ---------- */
 function heroRunning() { return current.kind === 'phone:swap' || current.kind === 'device'; }
 async function heroToggle() {
-  if (heroRunning()) { stopAll(); if (anyConn()) sendColor(hex2rgb(S.palette[0]), S.bri, false); return; }
+  if (heroRunning()) { stopAll(); sendColor(hex2rgb(S.palette[0]), S.bri, false); return; }
   if (!(await ready())) return;
   if (S.runWhere === 'lights') startDeviceFx(S.lightsStyle); else startAnim('swap');
 }
@@ -469,7 +506,7 @@ function renderFx() {
     const cols = k === 'candycane' ? ['#ff0000', '#ffffff'] : k === 'rainbowscroll' ? ['#f00', '#ff0', '#0f0', '#0ff', '#00f', '#f0f'] : pal;
     const b = document.createElement('button'); b.className = 'fx'; b.dataset.k = k;
     b.innerHTML = `<span class="sw">${cols.map(c => `<i style="background:${c}"></i>`).join('')}</span><b>${PixelFx.INFO[k][0]}</b><span class="sub">${PixelFx.INFO[k][1]}</span>`;
-    b.onclick = async () => { if (current.kind === 'phone:' + k) { stopAll(); if (anyConn()) sendColor(hex2rgb(S.palette[0]), S.bri, false); return; } if (await ready()) startPx(k); };
+    b.onclick = async () => { if (current.kind === 'phone:' + k) { stopAll(); sendColor(hex2rgb(S.palette[0]), S.bri, false); return; } if (await ready()) startPx(k); };
     px.appendChild(b);
   });
   const d = $('deviceFx'); d.innerHTML = '';
@@ -503,19 +540,18 @@ function hueChanged() {
   S.color = c.map(Math.round); updateColorUI(); save();
   if (anim.kind || music.on || current.kind === 'device') stopAll();
   clearTimeout(hueDebounce);
-  if (anyConn()) { ensureOn(); sendColor(S.color); }
-  else hueDebounce = setTimeout(() => toast('Tap Connect at the top first'), 300);
+  ensureOn(); sendColor(S.color);
   markPreset(null);
 }
 
 /* ---------- brightness / speed ---------- */
 let fxDebounce, briT;
-function briChanged(v) {
+function briChanged(v, init) {
   S.bri = +v; save(); $('bri').value = S.bri; $('bri2').value = S.bri;
   $('briOut').textContent = S.bri + '%'; $('bri2Out').textContent = S.bri + '%';
+  PV.bri(S.bri);
+  if (init) return;
   if (curOn()) { clearTimeout(briT); briT = setTimeout(() => C.brightness(S.bri), 120); }
-  if (!anyConn()) return;
-  if (!strOn()) return;
   if (current.kind === 'device') { clearTimeout(fxDebounce); fxDebounce = setTimeout(() => startDeviceFx(S.lightsStyle), 250); }
   else if (PX.has(anim.kind)) refreshPxSoon();
   else if (!anim.kind && !music.on) sendColor(S.color);
@@ -567,7 +603,7 @@ function stopMusic(restore = true) {
   $('musicBtn').textContent = 'Start listening'; $('musicBtn').classList.remove('running'); $('meterBar').style.width = '0';
   if (current.kind === 'music') current.kind = null;
   keepAwake(needAwake());
-  if (restore && anyConn()) sendColor(S.color, S.bri, false);
+  if (restore) sendColor(S.color, S.bri, false);
 }
 
 /* ---------- timers (in the app: the protocol has no known on-device timer) ---------- */
@@ -737,60 +773,60 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 const FLASH = { td: { ms: 10000, step: 220, bri: 100 }, small: { ms: 4000, step: 330, bri: 100 } };
 let flashing = false;
 async function flash(kind) {
-  if (flashing || !anyConn()) return false;
+  if (flashing) return false;
   flashing = true; flashLock = true;
-  const wasOn = S.power, curWasOn = C.on, prev = { anim: anim.kind, device: current.kind === 'device', music: music.on, curLook: C.last, curTd: curTD.on };
+  const wasOn = S.power, curWasOn = C.on, prev = { anim: anim.kind, device: current.kind === 'device', music: music.on, curLook: curLast };
   clearTimeout(anim.t); curTD.on = false;
   const cols = [hex2rgb(SEA.navy), hex2rgb(SEA.green)];
-  const cur = curOn(), grid = cur && C.gridReady && kind === 'td';
+  const cur = toCur(), grid = cur && gridOk() && kind === 'td';
   try {
-    if (!wasOn) await send1(P.Cmd.power(true, B.type));
-    if (cur && !C.on) C.power(true);
+    if (!wasOn) { PV.power(true); await send1(P.Cmd.power(true, B.type)); }
+    if (curOn() && !C.on) C.power(true);
     if (kind === 'opp') {
       const base = S.color; // short dim pulse in the current look
       for (let i = 0; i < 2; i++) {
-        if (cur) C.brightness(Math.max(5, S.bri * 0.12));
-        await send1(P.Cmd.color(base[0], base[1], base[2], 12, B.type)); await sleep(450);
-        if (cur) C.brightness(S.bri);
-        await send1(P.Cmd.color(base[0], base[1], base[2], S.bri, B.type)); await sleep(450);
+        if (curOn()) C.brightness(Math.max(5, S.bri * 0.12)); PV.curDim(0.12);
+        await sc1(base, 12); await sleep(450);
+        if (curOn()) C.brightness(S.bri); PV.curDim(1);
+        await sc1(base, S.bri); await sleep(450);
       }
     } else {
       const f = FLASH[kind], t0 = Date.now(); let i = 0;
-      while (Date.now() - t0 < f.ms && anyConn()) {
+      while (Date.now() - t0 < f.ms) {
         const c = cols[i % 2];
-        if (cur) { if (grid) C.frame(tdFrame(i, Date.now() - t0)); else C.color(c, false); }
+        if (cur) { if (grid) { const G = curGrid(); cFrame(tdFrame(i, Date.now() - t0), G.W, G.H); } else cColor(c, false); }
         i++;
-        await send1(P.Cmd.color(c[0], c[1], c[2], f.bri, B.type)); await sleep(f.step);
+        await sc1(c, f.bri); await sleep(f.step);
       }
     }
   } catch (e) { console.warn('flash failed', e); }
+  PV.curDim(1);
   flashLock = false; flashing = false;
   // back to what it was doing
-  if (anyConn()) {
-    if (prev.anim) { clearTimeout(anim.t); tick(); }
-    else if (prev.device) { send(P.Cmd.effect(S.lightsStyle, { speed: S.speed, brightness: S.bri, reverse: S.reverse, palette: S.palette.map(hex2rgb) }, B.type)); if (cur) C.colors(S.palette.map(hex2rgb), swapSeconds() * 1000, 3); }
-    else if (!prev.music) { send(P.Cmd.color(S.color[0], S.color[1], S.color[2], S.bri, B.type), false); }
-    if (cur && !prev.anim && !prev.device) { if (prev.curLook) { C.last = prev.curLook; C.replay(); } else if (!prev.music) curColor(S.color, S.bri, false); }
-    if (!wasOn) { S.power = false; setPowerUI(); await send1(P.Cmd.power(false, B.type)); }
-    if (cur && !curWasOn && !S.power) { C.on = false; C.power(false); }
-  }
+  if (prev.anim) { clearTimeout(anim.t); tick(); }
+  else if (prev.device) sendDeviceFx();
+  else if (!prev.music) sendStrColor(S.color, S.bri, false);
+  if (cur && !prev.anim && !prev.device) { if (prev.curLook) prev.curLook(); else if (!prev.music) curColor(S.color, S.bri, false); }
+  if (!wasOn) { S.power = false; setPowerUI(); await send1(P.Cmd.power(false, B.type)); }
+  if (curOn() && !curWasOn && !S.power) { C.on = false; C.power(false); }
   return true;
 }
 async function send1(steps) { send(steps, false); await idle(); }
-async function testFlash(kind) { if (!anyConn()) { toast('Tap Connect at the top first'); return; } flash(kind); }
+async function sc1(c, bri) { sendStrColor(c, bri, false); await idle(); }
+async function testFlash(kind) { flash(kind); }
 
 /* ---------- curtain: grid effects, words, touchdown, scenes ---------- */
 // Per-light effects on the grid: stripes/comets/wipes run across the columns, candy cane and rainbow run diagonally, sparkle uses every light.
 function curtainPixels(kind, ctx) {
-  if (!C.gridReady) { const r = PixelFx.render(kind, Object.assign({}, ctx, { n: 8, st: {} })); if (r.solid) curColor(r.solid, S.bri * r.bri); else curColor(r.list[0]); return; }
-  const W = C.info.width, H = C.info.height, diag = kind === 'candycane' || kind === 'rainbowscroll', all = kind === 'sparkle';
+  if (!gridOk()) { const r = PixelFx.render(kind, Object.assign({}, ctx, { n: 8, st: {} })); if (r.solid) curColor(r.solid, S.bri * r.bri); else curColor(r.list[0]); return; }
+  const { W, H } = curGrid(), diag = kind === 'candycane' || kind === 'rainbowscroll', all = kind === 'sparkle';
   const n = all ? W * H : diag ? W + H - 1 : W;
   anim.cst = anim.cst || {};
   const r = PixelFx.render(kind, Object.assign({}, ctx, { n, st: anim.cst }));
   if (r.solid) { curColor(r.solid, S.bri * r.bri); return; }
   const px = new Array(W * H);
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) px[y * W + x] = r.list[all ? y * W + x : diag ? x + y : x];
-  C.frame(px);
+  cFrame(px, W, H);
 }
 const TEXT_STYLES = { hawks: { fg: ['#69be28'], bg: [0, 20, 60] }, xmas: { fg: ['#ff0000', '#00ff00'], bg: [0, 0, 0] }, white: { fg: ['#ffffff'], bg: [0, 0, 0] } };
 // Draw the words in a canvas, then pack them into the 1-bit bitmap the curtain scrolls by itself (same format as the SmartDawn app).
@@ -810,20 +846,21 @@ function textBitmap(text, H) {
 }
 async function showWords() {
   S.ctText = ($('ctText').value || '').trim().toUpperCase() || 'GO HAWKS'; save();
-  if (!C.connected) { if (!toCur()) setTarget(B.connected ? 'both' : 'curtain'); if (!(await userConnect('curtain'))) return; }
-  if (!C.gridReady) { toast('The curtain did not report its size, so words are not available.', 4000); return; }
+  if (!toCur()) setTarget(B.connected ? 'both' : 'curtain');
+  if (!C.connected && !noPrompt) { if (!(await userConnect('curtain'))) noPrompt = true; }
+  if (!gridOk()) { toast('The curtain did not report its size, so words are not available.', 4000); return; }
   stopAll(); curTD.on = false; ensureOn();
-  const st = TEXT_STYLES[S.ctStyle] || TEXT_STYLES.hawks, bm = textBitmap(S.ctText, C.info.height);
+  const st = TEXT_STYLES[S.ctStyle] || TEXT_STYLES.hawks, bm = textBitmap(S.ctText, curGrid().H);
   if (bm.bitmap.length > 3800) { toast('That is too long for the curtain. Try fewer words.'); return; }
   const speed = S.speed <= 33 ? 1 : S.speed <= 66 ? 2 : 3;
-  C.text({ text: S.ctText, width: bm.width, height: bm.height, bitmap: bm.bitmap, colors: st.fg.map(hex2rgb), bg: st.bg, speed, seconds: 3600 });
+  cText({ text: S.ctText, width: bm.width, height: bm.height, bitmap: bm.bitmap, colors: st.fg.map(hex2rgb), bg: st.bg, speed, seconds: 3600 });
   toast(`"${S.ctText}" is scrolling on the curtain`);
 }
 // Touchdown: 12 -> TD flashing -> green rings bursting out. Each frame is a full-grid picture.
 const curTD = { on: false, gen: 0 };
 const _td = { cv: null };
 function tdFrame(i, ms) {
-  const W = C.info.width, H = C.info.height;
+  const { W, H } = curGrid();
   if (!_td.cv) _td.cv = document.createElement('canvas');
   const cv = _td.cv; cv.width = W; cv.height = H; const cx = cv.getContext('2d');
   const navy = 'rgb(0,30,110)', green = '#69be28', gray = '#a5acaf', ph = Math.floor(ms / 2500) % 4;
@@ -849,13 +886,14 @@ function tdFrame(i, ms) {
   return px;
 }
 async function touchdown() {
-  if (!C.connected) { if (!toCur()) setTarget(B.connected ? 'both' : 'curtain'); if (!(await userConnect('curtain'))) return; }
-  if (!C.gridReady) { flash('td'); return; }
-  if (curTD.on) { curTD.on = false; renderCurtain(); if (C.last) C.replay(); else curColor(S.color, S.bri, false); return; }
+  if (!toCur()) setTarget(B.connected ? 'both' : 'curtain');
+  if (!C.connected && !noPrompt && !curTD.on) { if (!(await userConnect('curtain'))) noPrompt = true; }
+  if (!gridOk()) { flash('td'); return; }
+  if (curTD.on) { curTD.on = false; renderCurtain(); if (curLast) curLast(); else curColor(S.color, S.bri, false); return; }
   stopAll(); ensureOn(); curTD.on = true; const gen = ++curTD.gen, t0 = Date.now(); let i = 0; renderCurtain();
   keepAwake(true);
-  while (curTD.on && curTD.gen === gen && C.connected) {
-    const t = Date.now(); C.frame(tdFrame(i++, t - t0)); await C.idle();
+  while (curTD.on && curTD.gen === gen) {
+    const t = Date.now(), G = curGrid(); cFrame(tdFrame(i++, t - t0), G.W, G.H); await C.idle();
     await sleep(Math.max(60, 250 - (Date.now() - t)));
   }
   keepAwake(needAwake());
@@ -868,14 +906,14 @@ function renderScenes() {
   C.effects.forEach((e, k) => {
     const b = document.createElement('button'); b.className = 'fx'; b.dataset.k = k;
     b.innerHTML = `<b></b><span class="sub">Scene ${k + 1}</span>`; b.querySelector('b').textContent = e.title || ('Scene ' + (k + 1));
-    b.onclick = async () => { if (!(await ready())) return; stopAll(); curTD.on = false; ensureOn(); C.speed(S.speed); C.scene(e); markScene(k); };
+    b.onclick = async () => { if (!(await ready())) return; stopAll(); curTD.on = false; ensureOn(); if (curOn()) C.speed(S.speed); cScene(e); markScene(k); };
     box.appendChild(b);
   });
   $('ctScenesSub').textContent = C.effects.length ? `${C.effects.length} on the curtain` : 'the curtain\'s own';
   markScene(S.scene);
 }
 function markScene(k) { if (k !== undefined) { S.scene = k; save(); } document.querySelectorAll('#scenes .fx').forEach(b => b.classList.toggle('sel', +b.dataset.k === S.scene && C.mode === 'scene')); }
-async function sceneStep(back) { if (!C.connected) { toast('Connect the curtain first'); return; } stopAll(); curTD.on = false; ensureOn(); C.next(back); S.scene = -1; markScene(); }
+async function sceneStep(back) { if (!C.connected) { toast('Connect the curtain first'); return; } stopAll(); curTD.on = false; ensureOn(); curLast = null; pvCur({ scene: { title: '', idx: (S.sceneN = (S.sceneN || 0) + (back ? -1 : 1)) } }); C.next(back); S.scene = -1; markScene(); }
 function renderCurtain() {
   const card = $('curtainCard'); if (!card) return;
   card.classList.toggle('hidden', !toCur());
@@ -895,11 +933,11 @@ document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + b.dataset.tab));
   window.scrollTo(0, 0);
 });
-$('connBtn').onclick = () => userConnect();
+$('connBtn').onclick = () => userTapConnect();
 document.querySelectorAll('#devbar button').forEach(b => b.onclick = async () => {
   const t = b.dataset.t; setTarget(t);
-  if (t === 'curtain' && !C.connected && !C.connecting) await userConnect('curtain');
-  else if (t === 'string' && !B.connected && !B.connecting) await userConnect('string');
+  if (t === 'curtain' && !C.connected && !C.connecting) await userTapConnect('curtain');
+  else if (t === 'string' && !B.connected && !B.connecting) await userTapConnect('string');
 });
 $('ctText').value = S.ctText; $('ctGo').onclick = showWords; $('ctText').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); showWords(); } };
 bindSeg('ctStyle', 'ctStyle');
@@ -914,7 +952,7 @@ $('forgetCurtain').onclick = async () => {
 $('powerBtn').onclick = async () => { if (await ready()) setPower(!S.power); };
 $('heroGo').onclick = heroToggle;
 $('altGo').onclick = async () => {
-  if (current.kind === 'phone:stripes') { stopAll(); if (anyConn()) sendColor(hex2rgb(S.palette[0]), S.bri, false); return; }
+  if (current.kind === 'phone:stripes') { stopAll(); sendColor(hex2rgb(S.palette[0]), S.bri, false); return; }
   if (!(await ready())) return;
   startPx('stripes');
 };
@@ -924,7 +962,7 @@ function setMotion(v) { S.stripeMotion = v; save(); renderRunning(); refreshPx()
 [4, 6, 7, 8, 9, 10].forEach(k => { const b = document.createElement('button'); b.textContent = k; b.dataset.k = k; b.onclick = () => setGroup(k); $('grpSmall').appendChild(b); });
 document.querySelectorAll('#motion button').forEach(b => b.onclick = () => setMotion(b.dataset.v));
 $('speed3').oninput = (e) => speedChanged(e.target.value);
-const setCnt = (v) => { S.lampCount = Math.max(2, Math.min(300, Math.round(+v) || 50)); document.querySelectorAll('.cntIn').forEach(i => i.value = S.lampCount); save(); anim.st = {}; refreshPx(); };
+const setCnt = (v) => { S.lampCount = Math.max(2, Math.min(300, Math.round(+v) || 50)); PV.count(S.lampCount); document.querySelectorAll('.cntIn').forEach(i => i.value = S.lampCount); save(); anim.st = {}; refreshPx(); };
 document.querySelectorAll('.cntIn').forEach(i => { i.value = S.lampCount; i.onchange = (e) => setCnt(e.target.value); });
 document.querySelectorAll('.cntDn').forEach(b => b.onclick = () => setCnt(S.lampCount - 1)); document.querySelectorAll('.cntUp').forEach(b => b.onclick = () => setCnt(S.lampCount + 1));
 $('gentle').checked = S.gentle; $('gentle').onchange = (e) => { S.gentle = e.target.checked; save(); };
@@ -936,7 +974,7 @@ $('bri').oninput = (e) => briChanged(e.target.value);
 $('bri2').oninput = (e) => briChanged(e.target.value);
 $('hue').oninput = hueChanged; $('sat').oninput = hueChanged;
 $('reverse').checked = S.reverse; $('reverse').onchange = (e) => { S.reverse = e.target.checked; save(); if (current.kind === 'device') startDeviceFx(S.lightsStyle); };
-$('stopFx').onclick = () => { stopAll(); if (anyConn()) sendColor(S.color, S.bri, false); };
+$('stopFx').onclick = () => { stopAll(); sendColor(S.color, S.bri, false); };
 $('musicBtn').onclick = () => music.on ? stopMusic() : startMusic();
 $('sens').value = S.sens; $('sensOut').textContent = S.sens + '%';
 $('sens').oninput = (e) => { S.sens = +e.target.value; $('sensOut').textContent = S.sens + '%'; save(); };
@@ -954,11 +992,21 @@ $('gdOpp').checked = S.gdOpp; $('gdOpp').onchange = (e) => { S.gdOpp = e.target.
 $('gdTest').onclick = () => testFlash('td'); $('gdTestFg').onclick = () => testFlash('small');
 $('seaSwap').onclick = () => seaPattern('swap'); $('seaAlt').onclick = () => seaPattern('alt');
 renderSea(); renderThemes(); renderScenes();
-setPowerUI(); renderChips(); renderPresets(); renderFx(); renderSwatches(); renderSleep(); renderRunWhere(); updateColorUI(); briChanged(S.bri); updateInfo(); refreshStatus();
+// house preview: start from the remembered color, then follow whatever the app sends
+PV.count(S.lampCount); PV.layout(S.pvLayout); PV.bri(S.bri); if (S.curDims) PV.grid(S.curDims.W, S.curDims.H);
+PV.string({ solid: S.color, bri: S.bri }); PV.curtain({ solid: S.color });
+function pvFull(on) { $('pv').classList.toggle('full', on); document.body.classList.toggle('pvOpen', on); PV.setFull(on); if (on) history.pushState({ pv: 1 }, ''); }
+$('pvCanvas').onclick = () => { if (!$('pv').classList.contains('full')) pvFull(true); };
+$('pvExpand').onclick = () => pvFull(true);
+$('pvClose').onclick = () => { if ($('pv').classList.contains('full')) { if (history.state && history.state.pv) history.back(); else pvFull(false); } };
+window.addEventListener('popstate', () => { if ($('pv').classList.contains('full')) pvFull(false); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('pv').classList.contains('full')) $('pvClose').click(); });
+bindSeg('pvLayout', 'pvLayout', () => PV.layout(S.pvLayout));
+setPowerUI(); renderChips(); renderPresets(); renderFx(); renderSwatches(); renderSleep(); renderRunWhere(); updateColorUI(); briChanged(S.bri, true); updateInfo(); refreshStatus();
 if (!hasBT) toast('Open this page in Chrome on Android to control your lights.', 5000);
 autoReconnect();
 if (S.gameDay) setGameDay(true);
 window.__px = { PXS, pixelTick, THEMES };
 window.__gameDay = { GD, processGame, parseGame, flash, classify };
-window.__lightRemote = { S, B, P, C, CP, swapSeconds, tdFrame, textBitmap, curtainPixels }; // for testing
+window.__lightRemote = { S, B, P, C, CP, PV, swapSeconds, tdFrame, textBitmap, curtainPixels }; // for testing
 })();

@@ -103,3 +103,18 @@ details summary{font-weight:700;min-height:32px;cursor:pointer}
 body.curOnly .strOnly{display:none!important}
 .devbar{grid-template-columns:1.35fr 1fr .75fr}.devbar button{white-space:nowrap;padding:0 6px}
 #scenes{margin-top:10px}
+
+.pv{position:relative;height:clamp(200px,33vh,320px);margin:6px 0 4px;border-radius:var(--r);overflow:hidden;background:#05070f;box-shadow:inset 0 0 0 1px #222a3a}
+.pv canvas{display:block;width:100%;height:100%;cursor:zoom-in}
+.pvTop{position:absolute;left:10px;top:10px;display:flex;gap:6px;pointer-events:none;flex-wrap:wrap;max-width:70%}
+.pvLive,.pvApprox{font-size:12.5px;font-weight:700;padding:5px 10px;border-radius:999px;background:rgba(13,15,20,.78)}
+.pvApprox{background:rgba(255,176,32,.9);color:#111}
+.pvExpand{position:absolute;right:8px;top:8px;width:44px;height:44px;border-radius:12px;background:rgba(13,15,20,.78);font-size:22px}
+.pvPanel{display:none}
+.pv.full{position:fixed;inset:0;z-index:20;height:auto;margin:0;border-radius:0}
+.pv.full canvas{cursor:default}
+.pv.full .pvPanel{display:block;position:absolute;left:0;right:0;bottom:0;padding:14px 16px calc(14px + env(safe-area-inset-bottom));background:linear-gradient(transparent,rgba(5,7,15,.92) 24%)}
+.pvSeg{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}.pvSeg button{min-height:48px;border-radius:12px;background:var(--card2);font-weight:700;font-size:14.5px}.pvSeg button.sel{background:#fff;color:#111}
+.pv.full .count{margin:10px 0 0}.pv.full .go.big{margin-top:10px}
+body.pvOpen{overflow:hidden}
+.pv.full .pvTop{top:max(10px,env(safe-area-inset-top))}.pv.full .pvExpand{display:none}
