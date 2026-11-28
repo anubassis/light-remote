@@ -49,6 +49,27 @@
     </div>
   </div>
 
+  <div class="card hero alt">
+    <div class="heroHead">
+      <div>
+        <h2>Every other light</h2>
+        <div class="sub">Lights 1, 3, 5 one color while 2, 4, 6 the other, then they swap</div>
+      </div>
+      <button id="altGo" class="go">Start</button>
+    </div>
+    <div class="strip" id="altStrip"></div>
+    <label class="slider">
+      <span class="sl-top"><span>Speed</span><b id="speed3Out"></b></span>
+      <input id="speed3" type="range" min="1" max="100">
+      <span class="sl-ends"><span>Slow</span><span>Fast</span></span>
+    </label>
+    <div class="count">
+      <span>Lights on your string</span>
+      <div class="stepper"><button id="cntDn" aria-label="Fewer">&minus;</button><input id="cnt" type="number" inputmode="numeric" min="2" max="300"><button id="cntUp" aria-label="More">+</button></div>
+    </div>
+    <p class="hint">Uses the two colors above. This one is run by your phone, so keep this page open.</p>
+  </div>
+
   <label class="slider card">
     <span class="sl-top"><span>Brightness</span><b id="briOut"></b></span>
     <input id="bri" type="range" min="5" max="100">
@@ -130,6 +151,7 @@
     <summary>Extras</summary>
     <label class="toggle"><span>Light type</span>
       <select id="lightType"><option value="auto">Automatic</option><option value="TYPE2">Newer lights</option><option value="TYPE1">Older lights</option></select></label>
+    <label class="toggle"><span>Gentle colors<br><small class="sub">Lower power; use if your lights get warm</small></span><input type="checkbox" id="gentle"></label>
     <div class="sub" id="devInfo"></div>
     <button class="wide ghost" id="forgetBtn">Forget these lights</button>
   </details>

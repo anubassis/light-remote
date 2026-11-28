@@ -72,6 +72,27 @@
       cols.forEach((c, i) => { for (let k = 0; k < 3; k++) data[2 + i*3 + k] = (clamp(c[k],0,255) * bri / 100) | 0; });
       return [{ t: 'cmd', b: mult }, { t: 'data', b: data }];
     },
+    // Per-light paint of the whole string (8none1 idealled_controller.py bulk_paint + att_protocol.md "Collections";
+    // same framing as mriamys/ideal-led bulkPaint): DOOT(n) -> n data packets on WRITE_DATA -> DOOTCP -> DTARTCY.
+    // list = one [r,g,b] per light, in order. Adjacent identical lights are run-length packed. Mode 2 = solid.
+    pixels(list, bri, gentle) {
+      const sc = (v) => { const x = (clamp(v, 0, 255) * clamp(bri, 0, 100) / 100) | 0; return gentle ? x >> 3 : x; };
+      const runs = [];
+      list.forEach((c) => {
+        const r = sc(c[0]), g = sc(c[1]), b = sc(c[2]); const p = runs[runs.length - 1];
+        if (p && p.r === r && p.g === g && p.b === b && p.n < 250) p.n++; else runs.push({ n: 1, r, g, b });
+      });
+      const chunks = []; for (let i = 0; i < runs.length; i += 10) chunks.push(runs.slice(i, i + 10)); // 10 runs = 72 bytes per write
+      const steps = [{ t: 'cmd', b: pkt([0x04,0x44,0x4F,0x4F,0x54, chunks.length]) }];
+      chunks.forEach((ch, seq) => {
+        const d = new Uint8Array(2 + ch.length * 7); d[0] = d.length - 1; d[1] = seq;
+        ch.forEach((r, j) => d.set([0x00, r.n, r.r, r.g, r.b, 0x02, 0x64], 2 + j * 7)); // 02 = solid, 0x64 = speed
+        steps.push({ t: 'data', b: d });
+      });
+      steps.push({ t: 'cmd', b: pkt([0x06,0x44,0x4F,0x4F,0x54,0x43,0x50]) });
+      steps.push({ t: 'cmd', b: pkt([0x08,0x44,0x54,0x41,0x52,0x54,0x43,0x59,0x01]) });
+      return steps;
+    },
     syncTime(d) {
       d = d || new Date();
       return [{ t: 'cmd', b: pkt([0x15,0x54,0x49,0x4D,0x45, d.getDay() || 7, d.getHours(), d.getMinutes(), d.getSeconds(), 0xA5,0x5A,0xA5,0x01,0x02,0x06,0x09]) }];

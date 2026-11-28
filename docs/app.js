@@ -8,7 +8,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const DEFAULTS = { power: false, color: [255, 0, 0], hue: 0, sat: 0, bri: 80,
   palette: ['#ff0000', '#00ff00'], speed: 50, runWhere: 'phone', lightsStyle: 0, reverse: false,
   musicStyle: 'pulse', sens: 60, onAt: '17:00', offAt: '23:00', onAtEn: false, offAtEn: false,
-  lightType: 'auto', deviceId: null, deviceName: null, preset: 'redgreen', sleepUntil: 0, fired: {} };
+  lightType: 'auto', lampCount: 50, gentle: false, deviceId: null, deviceName: null, preset: 'redgreen', sleepUntil: 0, fired: {} };
 let S;
 try { S = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('lightRemote') || '{}')); } catch { S = Object.assign({}, DEFAULTS); }
 const save = () => localStorage.setItem('lightRemote', JSON.stringify(S));
@@ -136,7 +136,8 @@ async function autoReconnect() {
 }
 
 /* write queue: one GATT op at a time; streaming writes collapse so the newest color wins */
-const queue = []; let pumping = false;
+const queue = []; let pumping = false; let idleWaiters = [];
+const idle = () => (!pumping && !queue.length) ? Promise.resolve() : new Promise(r => idleWaiters.push(r));
 function send(steps, stream) {
   if (!B.connected) return false;
   if (stream) { for (let i = queue.length - 1; i >= 0; i--) if (queue[i].stream) queue.splice(i, 1); }
@@ -155,7 +156,7 @@ async function pump() {
       } catch (e) { console.warn('write failed', e); }
     }
   }
-  queue.length = 0; pumping = false;
+  queue.length = 0; pumping = false; idleWaiters.splice(0).forEach(r => r());
 }
 // Ensure connected; if not, start the connect flow from this tap.
 async function ready() { if (B.connected) return true; if (B.connecting) { toast('Still connecting…'); return false; } return userConnect(); }
@@ -199,7 +200,8 @@ const FX = {
   flash:   { name: 'Flash', desc: 'Blink each color' },
   twinkle: { name: 'Twinkle', desc: 'Random colors' },
   rainbow: { name: 'Rainbow', desc: 'Every color' },
-  candle:  { name: 'Candle', desc: 'Warm flicker' }
+  candle:  { name: 'Candle', desc: 'Warm flicker' },
+  alt:     { name: 'Every other light', desc: 'Alternating lights' }
 };
 function startAnim(kind) {
   stopAnim(); stopMusic(false);
@@ -220,6 +222,11 @@ function tick() {
     case 'twinkle': { let j; do { j = Math.floor(Math.random() * n); } while (n > 1 && j === anim.i); anim.i = j; sendColor(pal[j]); wait = wait * (0.4 + Math.random()); break; }
     case 'fade': { const steps = Math.max(4, Math.round(sec * 8)); const a = pal[anim.i % n], b = pal[(anim.i + 1) % n]; sendColor(mix(a, b, anim.phase / steps)); anim.phase++; if (anim.phase > steps) { anim.phase = 0; anim.i++; } wait = sec * 1000 / steps; break; }
     case 'rainbow': { anim.phase = (anim.phase + 6) % 360; sendColor(hsv(anim.phase, 1, 1)); wait = sec * 1000 / 12; break; }
+    case 'alt': {
+      const pal2 = [pal[0], pal[1] || [0, 255, 0]], f = anim.phase++ % 2; // lights 1,3,5 = 2nd color first, 2,4,6 = 1st color
+      const list = []; for (let i = 0; i < S.lampCount; i++) list.push(pal2[(i + f + 1) % 2]);
+      send(P.Cmd.pixels(list, S.bri, S.gentle), true); drawStrip(f);
+      idle().then(() => { if (anim.kind === 'alt') anim.t = setTimeout(tick, wait); }); return; }
     case 'candle': { sendColor([255, 120 + Math.random() * 40, 10], S.bri * (0.55 + Math.random() * 0.45)); wait = 90 + Math.random() * 220; break; }
   }
   anim.t = setTimeout(tick, Math.max(80, wait));
@@ -232,7 +239,14 @@ async function heroToggle() {
   if (!(await ready())) return;
   if (S.runWhere === 'lights') startDeviceFx(S.lightsStyle); else startAnim('swap');
 }
+function drawStrip(f) {
+  const box = $('altStrip'); const pal = S.palette; const c = [pal[0], pal[1] || '#00ff00'];
+  if (!box.children.length) for (let i = 0; i < 9; i++) box.appendChild(document.createElement('i'));
+  [...box.children].forEach((el, i) => el.style.background = c[(i + (f | 0) + 1) % 2]);
+}
 function renderRunning() {
+  drawStrip(0);
+  $('altGo').textContent = current.kind === 'phone:alt' ? 'Stop' : 'Start'; $('altGo').classList.toggle('running', current.kind === 'phone:alt');
   const run = heroRunning();
   $('heroGo').textContent = run ? 'Stop' : 'Start';
   $('heroGo').classList.toggle('running', run);
@@ -266,6 +280,7 @@ function pickColor(start, cb) {
 function renderSpeed() {
   const s = swapSeconds();
   const txt = S.runWhere === 'lights' && current.kind !== 'phone:swap' ? `${S.speed} of 100` : `every ${s < 1 ? s.toFixed(1) : s.toFixed(1)} s`;
+  $('speed3Out').textContent = `every ${s.toFixed(1)} s`; $('speed3').value = S.speed;
   $('speedOut').textContent = txt; $('speed2Out').textContent = `${S.speed} of 100 · every ${s.toFixed(1)} s`;
   $('speed').value = S.speed; $('speed2').value = S.speed;
 }
@@ -458,6 +473,17 @@ document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
 $('connBtn').onclick = userConnect;
 $('powerBtn').onclick = async () => { if (await ready()) setPower(!S.power); };
 $('heroGo').onclick = heroToggle;
+$('altGo').onclick = async () => {
+  if (current.kind === 'phone:alt') { stopAll(); if (B.connected) sendColor(hex2rgb(S.palette[0]), S.bri, false); return; }
+  if (!(await ready())) return;
+  if (B.type === 'TYPE1') toast('Older lights may not support this one. If nothing changes, use Red & Green above.', 5000);
+  startAnim('alt');
+};
+$('speed3').oninput = (e) => speedChanged(e.target.value);
+const setCnt = (v) => { S.lampCount = Math.max(2, Math.min(300, Math.round(+v) || 50)); $('cnt').value = S.lampCount; save(); };
+$('cnt').value = S.lampCount; $('cnt').onchange = (e) => setCnt(e.target.value);
+$('cntDn').onclick = () => setCnt(S.lampCount - 1); $('cntUp').onclick = () => setCnt(S.lampCount + 1);
+$('gentle').checked = S.gentle; $('gentle').onchange = (e) => { S.gentle = e.target.checked; save(); };
 bindSeg('runWhere', 'runWhere', () => { renderRunWhere(); if (heroRunning()) { stopAll(); heroToggle(); } });
 bindSeg('musicStyle', 'musicStyle');
 $('speed').oninput = (e) => speedChanged(e.target.value);
