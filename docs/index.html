@@ -13,6 +13,11 @@
 <header class="top">
   <div class="title">Light Remote</div>
   <button id="connBtn" class="conn off" aria-live="polite"><span class="dot"></span><span id="connText">Connect</span></button>
+  <nav class="devbar" id="devbar" aria-label="Which lights">
+    <button data-t="string"><span class="dot"></span>String lights</button>
+    <button data-t="curtain"><span class="dot"></span>Curtain</button>
+    <button data-t="both"><span class="dot"></span>Both</button>
+  </nav>
 </header>
 
 <main>
@@ -23,6 +28,24 @@
       <svg viewBox="0 0 24 24" width="56" height="56"><path d="M12 3v9" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" fill="none"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" fill="none"/></svg>
     </button>
     <div id="powerLabel" class="powerLabel">Lights off</div>
+  </div>
+
+  <div class="card curtain hidden" id="curtainCard">
+    <div class="heroHead">
+      <div><h2>Curtain</h2><div class="sub" id="curtainSub">Tap Curtain at the top to connect</div></div>
+    </div>
+    <div class="lbl">Scrolling words</div>
+    <div class="textRow"><input id="ctText" maxlength="40" autocomplete="off" spellcheck="false" aria-label="Words to scroll"><button id="ctGo" class="go">Show</button></div>
+    <div class="seg three" id="ctStyle">
+      <button data-v="hawks">Seahawks<small>green on navy</small></button>
+      <button data-v="xmas">Christmas<small>red &amp; green</small></button>
+      <button data-v="white">White<small>on black</small></button>
+    </div>
+    <div class="seg">
+      <button id="ctTD">Touchdown!<small>Seahawks animation</small></button>
+      <button id="ctScenes">Built-in scenes<small id="ctScenesSub">the curtain's own</small></button>
+    </div>
+    <p class="hint">Words keep scrolling after you close this page. The touchdown animation is run by your phone.</p>
   </div>
 
   <div class="card hero">
@@ -43,7 +66,7 @@
       <button data-v="phone">Crisp swap<small>phone keeps it going</small></button>
       <button data-v="lights">On the lights<small>keeps going if you close this</small></button>
     </div>
-    <div class="styleRow hidden" id="lightsStyleRow">
+    <div class="styleRow hidden strOnly" id="lightsStyleRow">
       <span>Pattern on the lights</span>
       <div class="chips small" id="lightsStyle"></div>
     </div>
@@ -73,7 +96,7 @@
       <span class="sl-ends"><span>Slow</span><span>Fast</span></span>
     </label>
     <div class="btNote hidden" id="btNote"></div>
-    <div class="count">
+    <div class="count strOnly">
       <span>Lights on your string</span>
       <div class="stepper"><button class="cntDn" aria-label="Fewer">&minus;</button><input class="cntIn" type="number" inputmode="numeric" min="2" max="300"><button class="cntUp" aria-label="More">+</button></div>
     </div>
@@ -142,23 +165,28 @@
 <!-- EFFECTS -->
 <section id="tab-effects" class="tab">
   <p class="hint">Effects use the colors from the Home screen. Tap one to start it.</p>
-  <h3 class="sect">Run by this phone <small>(whole string)</small></h3>
+  <div id="sceneSect" class="hidden">
+    <h3 class="sect">Curtain scenes <small>(built into the curtain, keep going if you close this)</small></h3>
+    <div class="seg"><button id="scPrev">&larr; Previous</button><button id="scNext">Next &rarr;</button></div>
+    <div class="grid two" id="scenes"></div>
+  </div>
+  <h3 class="sect">Run by this phone <small>(all lights one color)</small></h3>
   <div class="grid two" id="phoneFx"></div>
-  <h3 class="sect">Per light <small>(each bulb its own color; lights must be paintable one by one)</small></h3>
+  <h3 class="sect">Per light <small>(each bulb its own color; on the curtain they become patterns across the grid)</small></h3>
   <div class="grid two" id="pxFx"></div>
-  <div class="card count">
+  <div class="card count strOnly">
     <span>Lights on your string</span>
     <div class="stepper"><button class="cntDn" aria-label="Fewer">&minus;</button><input class="cntIn" type="number" inputmode="numeric" min="2" max="300"><button class="cntUp" aria-label="More">+</button></div>
   </div>
   <div class="btNote hidden" id="btNote2"></div>
-  <h3 class="sect">Built into the lights <small>(keep going after you close this)</small></h3>
-  <div class="grid five" id="deviceFx"></div>
+  <h3 class="sect strOnly">Built into the string lights <small>(keep going after you close this)</small></h3>
+  <div class="grid five strOnly" id="deviceFx"></div>
   <label class="slider card">
     <span class="sl-top"><span>Speed</span><b id="speed2Out"></b></span>
     <input id="speed2" type="range" min="1" max="100">
     <span class="sl-ends"><span>Slow</span><span>Fast</span></span>
   </label>
-  <label class="toggle card"><span>Run the pattern backwards</span><input type="checkbox" id="reverse"></label>
+  <label class="toggle card strOnly"><span>Run the pattern backwards</span><input type="checkbox" id="reverse"></label>
   <button class="wide ghost" id="stopFx">Stop effect</button>
 </section>
 
@@ -205,7 +233,8 @@
       <select id="lightType"><option value="auto">Automatic</option><option value="TYPE2">Newer lights</option><option value="TYPE1">Older lights</option></select></label>
     <label class="toggle"><span>Gentle colors<br><small class="sub">Lower power; use if your lights get warm</small></span><input type="checkbox" id="gentle"></label>
     <div class="sub" id="devInfo"></div>
-    <button class="wide ghost" id="forgetBtn">Forget these lights</button>
+    <button class="wide ghost" id="forgetBtn">Forget the string lights</button>
+    <button class="wide ghost" id="forgetCurtain">Forget the curtain</button>
   </details>
 </section>
 </main>
@@ -222,6 +251,7 @@
 <div id="toast" class="toast"></div>
 <input type="color" id="colorInput" class="hiddenInput">
 <script src="protocol.js"></script>
+<script src="curtain.js"></script>
 <script src="effects.js"></script>
 <script src="app.js"></script>
 </body>

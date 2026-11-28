@@ -1,4 +1,4 @@
-# Light Remote (iDeal LED / IDL-* Web Bluetooth controller)
+# Light Remote (iDeal LED string lights + SmartDawn curtain, Web Bluetooth)
 
 Open https://anubassis.github.io/light-remote/ in Chrome on Android, tap **Connect**, pick the `IDL-...` lights.
 
@@ -8,3 +8,13 @@ Protocol credits: [8none1/idealLED](https://github.com/8none1/idealLED) (key, UU
 cross-checked with [mriamys/ideal-led](https://github.com/mriamys/ideal-led) and [smarthomesven/homey-ideal-led](https://github.com/smarthomesven/homey-ideal-led).
 
 Tests: `node fx-unit.mjs` (effect renderers), `python3 fx-test.py` (all effects and themes through the Bluetooth mock), `python3 gameday-test.py` (score detection with mocked ESPN data + Bluetooth mock), `node test-vectors.mjs` (encryption vs captured on-air bytes), `python3 headless-test.py` (UI + mocked Bluetooth).
+
+## SmartDawn curtain lights (`DN....`)
+
+Pick **Curtain** in the switcher at the top. Protocol (`docs/curtain.js`) comes from the official SmartDawn Android app v1.2.4
+(`com.daniaokeji.smartdawn`, Hangzhou Daniao Technology, downloaded from the vendor CDN and decompiled with jadx): UUIDs and framing from
+`BleUtils5.java`, commands and the per-pixel upload from the app's bundled web UI, message layouts from its `p2p.proto`. Notes, the proto and the app excerpt used by the
+vector test live in `ref/smartdawn/` on the build machine (not published here).
+
+Tests: `node curtain-vectors.cjs` (byte-for-byte against protobufjs + p2p.proto and the app's own restore encoder; needs `npm i protobufjs` in /tmp/pbjs),
+`python3 curtain-test.py` (mocked curtain + string end to end).

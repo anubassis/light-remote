@@ -88,3 +88,18 @@ details summary{font-weight:700;min-height:32px;cursor:pointer}
 .seg.three{grid-template-columns:repeat(3,1fr)}.seg.three button{font-size:16px}
 .btNote{margin:8px 2px;padding:10px 12px;border-radius:12px;background:rgba(255,176,32,.14);color:#ffd27a;font-size:14px}
 .count.card{display:flex}
+
+.devbar{flex-basis:100%;display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:10px}
+.top{flex-wrap:wrap}
+.devbar button{min-height:44px;border-radius:12px;background:var(--card2);font-weight:700;font-size:15px;display:flex;align-items:center;justify-content:center;gap:7px}
+.devbar button .dot{width:9px;height:9px;border-radius:50%;background:#666}
+.devbar button.live .dot{background:var(--grn);box-shadow:0 0 6px var(--grn)}
+.devbar button.busy .dot{background:var(--acc);animation:pulse 1s infinite}
+.devbar button.sel{background:#fff;color:#111}
+.devbar button[data-t=both] .dot{display:none}
+.curtain{background:linear-gradient(135deg,rgba(0,34,68,.85),rgba(105,190,40,.16)),var(--card)}
+.textRow{display:flex;gap:8px}.textRow input{flex:1;min-width:0;min-height:56px;font:inherit;font-weight:700;font-size:19px;letter-spacing:.04em;text-transform:uppercase;color:var(--txt);background:var(--card2);border:0;border-radius:14px;padding:0 14px}
+#scenes .fx{min-height:60px}
+body.curOnly .strOnly{display:none!important}
+.devbar{grid-template-columns:1.35fr 1fr .75fr}.devbar button{white-space:nowrap;padding:0 6px}
+#scenes{margin-top:10px}
