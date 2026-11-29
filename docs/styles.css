@@ -118,3 +118,6 @@ body.curOnly .strOnly{display:none!important}
 .pv.full .count{margin:10px 0 0}.pv.full .go.big{margin-top:10px}
 body.pvOpen{overflow:hidden}
 .pv.full .pvTop{top:max(10px,env(safe-area-inset-top))}.pv.full .pvExpand{display:none}
+
+.ctSlider{margin:10px 0 6px}
+.curtain .go.sel{background:#fff;color:#111}

@@ -8,7 +8,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const DEFAULTS = { pvLayout: 'roof', curDims: null, power: false, color: [255, 0, 0], hue: 0, sat: 0, bri: 80,
   palette: ['#ff0000', '#00ff00'], speed: 50, runWhere: 'phone', lightsStyle: 0, reverse: false,
   musicStyle: 'pulse', sens: 60, onAt: '17:00', offAt: '23:00', onAtEn: false, offAtEn: false,
-  lightType: 'auto', gameDay: false, gdOpp: true, lampCount: 50, stripeK: 1, stripeMotion: 'swap', theme: null, gentle: false, deviceId: null, deviceName: null, target: 'string', curtainId: null, curtainName: null, ctText: 'GO HAWKS', ctStyle: 'hawks', ctPic: 'gameday', gdPic: true, preset: 'redgreen', sleepUntil: 0, fired: {} };
+  lightType: 'auto', gameDay: false, gdOpp: true, lampCount: 50, stripeK: 1, stripeMotion: 'swap', theme: null, gentle: false, deviceId: null, deviceName: null, target: 'string', curtainId: null, curtainName: null, ctText: 'GO HAWKS', ctStyle: 'hawks', ctMode: 'stream', ctSpeed: 50, ctPic: 'gameday', gdPic: true, preset: 'redgreen', sleepUntil: 0, fired: {} };
 let S;
 try { S = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('lightRemote') || '{}')); } catch { S = Object.assign({}, DEFAULTS); }
 const save = () => localStorage.setItem('lightRemote', JSON.stringify(S));
@@ -352,7 +352,7 @@ function startPx(kind) {
   startAnim(kind);
 }
 function stopAnim() { clearTimeout(anim.t); anim.gen++; anim.kind = null; PXS.limited = false; noteLimit(); current.kind = null; renderRunning(); keepAwake(needAwake()); }
-function stopAll() { stopAnim(); stopMusic(false); markPic(false); holdAbort = true; if (curTD.on) { curTD.on = false; renderCurtain(); } }
+function stopAll() { stopAnim(); stopMusic(false); stopScroll(); markPic(false); holdAbort = true; if (curTD.on) { curTD.on = false; renderCurtain(); } }
 function tick() {
   if (!anim.kind || flashLock) return;
   clearTimeout(anim.t);
@@ -781,7 +781,7 @@ async function flash(kind) {
   if (flashing) return false;
   flashing = true; flashLock = true;
   const wasOn = S.power, curWasOn = C.on, prev = { anim: anim.kind, device: current.kind === 'device', music: music.on, curLook: curLast };
-  clearTimeout(anim.t); curTD.on = false; holdAbort = false;
+  clearTimeout(anim.t); curTD.on = false; holdAbort = false; stopScroll();
   const cols = [hex2rgb(SEA.navy), hex2rgb(SEA.green)];
   const cur = toCur(), grid = cur && gridOk() && kind === 'td';
   try {
@@ -859,15 +859,60 @@ function textBitmap(text, H) {
   for (let i = 0; i < w * h; i++) on[i] = d[i * 4] > 90 ? 1 : 0;
   return { width: w, height: h, bitmap: CP.packBitmap(on, w, h) };
 }
+// Scrolling words. Two ways: "stream" (default) draws the text here and sends shifted pictures to the curtain, like the Touchdown
+// animation, so it scrolls at a speed we control and the house preview shows exactly the same frames. "device" sends the curtain its own
+// scroll-text command (what the SmartDawn app does) and the curtain scrolls it by itself, even after this page is closed.
+const curScroll = { on: false, gen: 0 };
+function stopScroll() { if (curScroll.on) { curScroll.on = false; curScroll.gen++; renderCurtain(); keepAwake(needAwake()); } }
+const scrollPps = () => 3 + S.ctSpeed * 0.27; // columns per second: 3 (slow) to 30 (fast)
+// Render the words as a strip of per-pixel colors, H rows tall, with a gap of one screen width at the end so it loops cleanly.
+function scrollStrip(text, W, H, style) {
+  const cv = document.createElement('canvas'), cx = cv.getContext('2d');
+  let size = Math.max(7, Math.min(64, Math.floor((H - 2) * 0.85))), m, asc, desc;
+  for (; size >= 6; size--) { cx.font = `bold ${size}px Arial, sans-serif`; m = cx.measureText(text); asc = m.actualBoundingBoxAscent; desc = m.actualBoundingBoxDescent; if (Math.ceil(asc + desc) + 1 <= H) break; }
+  const tw = Math.max(1, Math.ceil(m.width) + 1), sw = tw + Math.max(6, Math.round(W * 0.6));
+  cv.width = tw; cv.height = H; cx.font = `bold ${size}px Arial, sans-serif`; cx.textBaseline = 'alphabetic'; cx.fillStyle = '#fff';
+  cx.fillText(text, 0, Math.round((H - (asc + desc)) / 2 + asc));
+  const d = cx.getImageData(0, 0, tw, H).data, fgs = style.fg.map(hex2rgb), bg = style.bg;
+  // which letter does each column belong to (for two-color styles)
+  const colorAt = new Array(tw); let acc = 0;
+  for (let k = 0; k < text.length; k++) { const w2 = cx.measureText(text.slice(0, k + 1)).width; for (let x = Math.floor(acc); x < Math.min(tw, Math.ceil(w2)); x++) colorAt[x] = fgs[k % fgs.length]; acc = w2; }
+  const px = new Array(sw * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < sw; x++) px[y * sw + x] = (x < tw && d[(y * tw + x) * 4 + 3] > 110) ? (colorAt[x] || fgs[0]) : bg;
+  return { sw, H, px };
+}
+function scrollFrame(strip, W, off) { // a W-wide window onto the looping strip, starting at column `off`
+  const out = new Array(W * strip.H);
+  for (let y = 0; y < strip.H; y++) for (let x = 0; x < W; x++) out[y * W + x] = strip.px[y * strip.sw + ((off + x) % strip.sw)];
+  return out;
+}
+async function runScroll(strip, gen) {
+  const G = curGrid(); let pos = 0, prev = Date.now();
+  while (curScroll.on && curScroll.gen === gen) {
+    const t = Date.now(); pos += scrollPps() * (t - prev) / 1000; prev = t;
+    cFrame(scrollFrame(strip, G.W, Math.floor(pos) % strip.sw), G.W, G.H);
+    await C.idle(); // paced by how fast the curtain takes pictures; the position follows the clock, so the speed stays right
+    await sleep(Math.max(35, 70 - (Date.now() - t)));
+  }
+}
 async function showWords() {
+  if (curScroll.on && S.ctMode === 'stream' && $('ctText').value.trim().toUpperCase() === S.ctText) { stopScroll(); curColor(S.color, S.bri, false); return; } // second tap = stop
   S.ctText = ($('ctText').value || '').trim().toUpperCase() || 'GO HAWKS'; save();
   if (!toCur()) setTarget(B.connected ? 'both' : 'curtain');
   if (!C.connected && !noPrompt) { if (!(await userConnect('curtain', true))) noPrompt = true; }
   if (!gridOk()) { toast('The curtain did not report its size, so words are not available.', 4000); return; }
   stopAll(); curTD.on = false; ensureOn();
-  const st = TEXT_STYLES[S.ctStyle] || TEXT_STYLES.hawks, bm = textBitmap(S.ctText, curGrid().H);
+  const st = TEXT_STYLES[S.ctStyle] || TEXT_STYLES.hawks, G = curGrid();
+  if (S.ctMode === 'stream') {
+    const strip = scrollStrip(S.ctText, G.W, G.H, st);
+    curScroll.on = true; const gen = ++curScroll.gen; renderCurtain(); keepAwake(true);
+    curLast = () => { if (!curScroll.on) { curScroll.on = true; const g2 = ++curScroll.gen; renderCurtain(); runScroll(strip, g2); } };
+    toast(`"${S.ctText}" is scrolling`);
+    return runScroll(strip, gen);
+  }
+  const bm = textBitmap(S.ctText, G.H);
   if (bm.bitmap.length > 3800) { toast('That is too long for the curtain. Try fewer words.'); return; }
-  const speed = S.speed <= 33 ? 1 : S.speed <= 66 ? 2 : 3;
+  const speed = S.ctSpeed <= 33 ? 1 : S.ctSpeed <= 66 ? 2 : 3;
   cText({ text: S.ctText, width: bm.width, height: bm.height, bitmap: bm.bitmap, colors: st.fg.map(hex2rgb), bg: st.bg, speed, seconds: 3600 });
   toast(`"${S.ctText}" is scrolling on the curtain`);
 }
@@ -999,6 +1044,7 @@ function renderCurtain() {
   card.classList.toggle('hidden', !toCur());
   const i = C.info;
   $('curtainSub').textContent = C.connected ? (C.gridReady ? `${i.width} × ${i.height} lights · words, pictures and scenes` : 'Connected') : C.connecting ? 'Connecting…' : 'Tap Show or Touchdown to connect';
+  $('ctGo').textContent = curScroll.on ? 'Stop' : 'Show'; $('ctGo').classList.toggle('sel', curScroll.on);
   $('ctTD').classList.toggle('sel', curTD.on);
   $('ctTD').firstChild.textContent = curTD.on ? 'Stop touchdown' : 'Touchdown!';
 }
@@ -1019,7 +1065,12 @@ document.querySelectorAll('#devbar button').forEach(b => b.onclick = async () =>
   if (t === 'curtain' && !C.connected && !C.connecting) await userTapConnect('curtain');
   else if (t === 'string' && !B.connected && !B.connecting) await userTapConnect('string');
 });
-$('ctText').value = S.ctText; $('ctGo').onclick = showWords; $('ctText').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); showWords(); } };
+$('ctText').value = S.ctText; $('ctGo').onclick = showWords;
+$('ctText').onchange = () => { if (curScroll.on) { curScroll.on = false; showWords(); } };
+bindSeg('ctMode', 'ctMode', () => { if (curScroll.on || C.mode === 'text') { stopScroll(); showWords(); } });
+$('ctSpeed').value = S.ctSpeed; $('ctSpeedOut').textContent = S.ctSpeed + '%';
+$('ctSpeed').oninput = (e) => { S.ctSpeed = +e.target.value; $('ctSpeedOut').textContent = S.ctSpeed + '%'; save(); };
+$('ctSpeed').onchange = () => { if (S.ctMode === 'device' && C.mode === 'text') { curScroll.on = false; showWords(); } }; $('ctText').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); showWords(); } };
 bindSeg('ctStyle', 'ctStyle');
 $('ctTD').onclick = touchdown;
 document.querySelectorAll('#ctPics button').forEach(b => b.onclick = () => { S.ctPic = b.dataset.v; showPicture(b.dataset.v); });
@@ -1028,7 +1079,7 @@ $('gdPic').checked = S.gdPic; $('gdPic').onchange = (e) => { S.gdPic = e.target.
 $('ctScenes').onclick = () => { document.querySelector('.tabs button[data-tab=effects]').click(); if (!C.connected) toast('Connect the curtain to load its scenes'); };
 $('scPrev').onclick = () => sceneStep(true); $('scNext').onclick = () => sceneStep(false);
 $('forgetCurtain').onclick = async () => {
-  C.want = false; clearTimeout(C.retryT); curTD.on = false;
+  C.want = false; clearTimeout(C.retryT); curTD.on = false; stopScroll();
   try { C.device && C.device.forget ? await C.device.forget() : C.device && C.device.gatt.disconnect(); } catch {}
   C.disconnected(); C.device = null; C.info = null; C.effects = []; S.curtainId = S.curtainName = null; if (S.target !== 'string') S.target = 'string'; save(); refreshStatus(); renderScenes(); updateInfo(); toast('Curtain forgotten.');
 };
@@ -1091,5 +1142,5 @@ autoReconnect();
 if (S.gameDay) setGameDay(true);
 window.__px = { PXS, pixelTick, THEMES };
 window.__gameDay = { GD, processGame, parseGame, flash, classify };
-window.__lightRemote = { S, B, P, C, CP, PV, swapSeconds, tdFrame, picFrame, textBitmap, curtainPixels }; // for testing
+window.__lightRemote = { S, B, P, C, CP, PV, swapSeconds, tdFrame, picFrame, scrollStrip, scrollFrame, curScroll, textBitmap, curtainPixels }; // for testing
 })();

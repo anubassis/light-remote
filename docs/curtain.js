@@ -75,7 +75,7 @@
     simple: (o) => pbEncode([[1, 'v', o.i1], [2, 'v', o.i2], [3, 's', o.s1], [4, 's', o.s2], [5, 'v', o.i3], [6, 'v', o.i4]]),
     colorExt: (o) => pbEncode([[1, 'v', o.mode], [2, 'p', o.colors], [3, 'v', o.twinkle || 0], [5, 'v', o.brightness == null ? 1 : o.brightness], [6, 'v', o.duration || 0]]),
     scrollText3: (o) => pbEncode([[1, 's', o.text], [2, 'v', o.width], [3, 'v', o.height], [4, 'v', o.duration], [5, 'v', o.speed], [6, 'v', o.direction],
-      [7, 'p', o.color], [8, 'p', o.bgcolor], [9, 'b', o.bitmap], [10, 'v', o.fgmode || 0], [11, 'v', o.bgmode || 0], [12, 'v', 0], [13, 'v', 0], [16, 'v', 0]])
+      [7, 'p', o.color], [8, 'p', o.bgcolor], [9, 'b', o.bitmap], [10, 'v', o.fgmode || 0], [11, 'v', o.bgmode || 0], [12, 'v', 0], [13, 'v', 0], [14, 'v', 0], [15, 'v', 0], [16, 'v', 0], [18, 'v', 0]])
   };
   const rgbInt = (c) => ((Math.round(c[0]) & 255) << 16) | ((Math.round(c[1]) & 255) << 8) | (Math.round(c[2]) & 255);
 

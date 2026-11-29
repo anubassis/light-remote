@@ -171,13 +171,42 @@ async def main():
             check(groups[0] == groups[1] == groups[2] and groups[3] == groups[4] == groups[5] and groups[0] != groups[3], 'groups of 3 columns: ' + str(groups[:6]))
             check(len(g) > 1 and g[0] != g[1], 'stripes move between frames')
         check(all(len(b) <= 184 for _, b in w), 'all writes fit')
-        # 8. scrolling words
+        # 8a. scrolling words, smooth mode (default): the phone streams shifted pictures
+        check(await page.evaluate("__lightRemote.S.ctMode") == 'stream', 'smooth (phone-streamed) scrolling is the default')
+        await page.evaluate('__cw=[]'); await page.fill('#ctText', 'go hawks'); await page.click('#ctGo'); await page.wait_for_timeout(3500)
+        check((await page.inner_text('#ctGo')) == 'Stop', 'Show turns into Stop while scrolling')
+        g = frames(await page.evaluate('__cw')); ms = msgs(await page.evaluate('__cw'))
+        check(not any(m == 2718 for m, _ in ms), 'smooth mode sends pictures, not the native text command')
+        check(len(g) >= 8, f'smooth scroll streamed {len(g)} frames in 3.5 s')
+        def shift(a, b):
+            for k in range(1, 12):
+                if all(a[y][x + k] == b[y][x] for y in range(30) for x in range(30 - k)): return k
+            return 0
+        sh = [shift(g[i], g[i+1]) for i in range(len(g) - 1)]
+        moved = sum(1 for k in sh if k > 0)
+        check(moved >= len(sh) * 0.8, f'each frame is the previous one shifted left ({moved} of {len(sh)}), steps {sh[:10]}')
+        cols = set(c for fr in g for row in fr for c in row if c)
+        check(cols <= {(105, 190, 40), (0, 20, 60)}, 'text is Seahawks green on navy only: ' + str(sorted(cols)))
+        rows = [''.join('#' if g[3][y][x] == (105, 190, 40) else '.' for x in range(30)) for y in range(30)]
+        print('\n'.join(rows[5:25]))
+        await page.screenshot(path='shots/c06-words-scrolling.png')
+        t_ms = await page.evaluate("(() => { const s = __lightRemote.S.ctSpeed; return s; })()")
+        await page.evaluate("document.getElementById('ctSpeed').value = 100; document.getElementById('ctSpeed').dispatchEvent(new Event('input'))")
+        await page.evaluate('__cw=[]'); await page.wait_for_timeout(2500)
+        g2 = frames(await page.evaluate('__cw')); sh2 = [shift(g2[i], g2[i+1]) for i in range(len(g2) - 1)]
+        avg1 = sum(sh) / max(1, len(sh)) / (3.5 / max(1, len(g))); avg2 = sum(sh2) / max(1, len(sh2)) / (2.5 / max(1, len(g2)))
+        check(avg2 > avg1 * 1.5, f'speed slider speeds it up ({avg1:.1f} -> {avg2:.1f} columns per second)')
+        await page.click('#ctGo'); await page.wait_for_timeout(500)
+        await page.evaluate('__cw=[]'); await page.wait_for_timeout(1000)
+        check(not frames(await page.evaluate('__cw')) and (await page.inner_text('#ctGo')) == 'Show', 'Stop ends the scrolling')
+        # 8b. scrolling words, on-the-curtain mode (native command)
+        await page.click('#ctMode button[data-v=device]')
         await page.evaluate('__cw=[]'); await page.fill('#ctText', 'go hawks'); await page.click('#ctGo'); await page.wait_for_timeout(500)
         ms = msgs(await page.evaluate('__cw')); tx = [f for m, f in ms if m == 2718]
         if tx:
             t = tx[0]; wdt, hgt = t[2][0], t[3][0]; bm = t[9][0]
             check(t[1][0] == b'GO HAWKS' and 1 <= hgt <= 30 and wdt > 40 and len(bm) == wdt * ((hgt + 7) // 8), f'words -> ScrollTextUpdate3 "GO HAWKS" {wdt}x{hgt}, bitmap {len(bm)} bytes')
-            check(packed(t[7][0]) == [0x69be28] and t[6][0] == 1 and t[4][0] == 3600, 'Seahawks green text, scroll direction 1, 1 hour')
+            check(packed(t[7][0]) == [0x69be28] and t[6][0] == 1 and t[4][0] == 3600 and t[5][0] == 3, 'Seahawks green text, scroll direction 1, 1 hour, speed 3 (slider at 100)')
             lit = sum(bin(x).count('1') for x in bm); check(lit > 80, f'bitmap has {lit} lit pixels')
             # ascii preview
             per = (hgt + 7) // 8

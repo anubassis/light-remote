@@ -30,3 +30,7 @@ The top of Home shows a night-time house. The string lights are dots along the r
 The Curtain card has two original pixel-art pictures in navy #002244, action green #69BE28 and grey #A5ACAF, sized to the curtain's grid: **Game Day** (a bold 12 under a three-feather motif) and **Go Hawks** (GO / HAWKS under the same feathers). They are drawn in code (`picFrame` in `docs/app.js`); no team logo or image file is used. The house preview shows them too.
 Game Day card: "Show the Game Day picture on the curtain after a touchdown" (on by default). After the Touchdown animation the picture is held for 15 seconds, then the previous look returns; starting anything else takes over at once.
 Backing out of the Bluetooth picker when the app offered it on its own no longer shows a toast; tapping Connect and backing out still says "No lights picked."
+
+## Scrolling words: two modes
+- **Smooth** (default): the phone draws the words and sends the curtain shifted pictures (like Touchdown), at a steady speed set by the Scroll speed slider (about 3 to 30 columns a second; the position follows the clock, so a slow Bluetooth link drops frames instead of slowing the text). The house preview shows the same frames. Needs the app open. Tap Stop to end it.
+- **On the curtain**: sends the curtain its own scroll-text command (`ScrollTextUpdate3`, direction 1 = left, as in the SmartDawn app), so it keeps scrolling without the phone. Not yet confirmed on a real curtain; the preview marks it approximate.
