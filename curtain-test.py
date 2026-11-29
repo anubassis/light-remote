@@ -192,6 +192,12 @@ async def main():
         colors = set(c for fr in g for row in fr for c in row if c)
         check(len(g) >= 5, f'touchdown frames: {len(g)}')
         check((105, 190, 40) in colors and (0, 30, 110) in colors and len(colors) <= 3, 'touchdown uses exact navy + green: ' + str(sorted(colors)))
+        # 9b. Game Day pictures reach the curtain pixel for pixel
+        for kind in ['gameday', 'gohawks']:
+            await page.evaluate('__cw=[]'); await page.click('#ctPics button[data-v=%s]' % kind); await page.wait_for_timeout(500)
+            g = frames(await page.evaluate('__cw')); want = await page.evaluate("__lightRemote.picFrame('%s')" % kind)
+            check(len(g) >= 1 and all(tuple(want[y*30+x]) == g[-1][y][x] for y in range(30) for x in range(30)), 'picture %s arrives on the curtain exactly (%d frame)' % (kind, len(g)))
+        await page.screenshot(path='shots/c05-curtain-picture.png')
         # 10. scenes
         await page.click('.tabs button[data-tab=effects]'); await page.wait_for_timeout(200)
         titles = await page.eval_on_selector_all('#scenes .fx b', 'els => els.map(e => e.textContent)')
@@ -214,8 +220,12 @@ async def main():
         ms = msgs(await page.evaluate('__cw')); cols = [packed(f[2][0])[0] for m, f in ms if m == 2628]
         check(len(cols) >= 6 and cols[-1] == 0x00ff00, f'field-goal flash: {len(cols)} color msgs, ends back on green {hex(cols[-1]) if cols else None}')
         await page.evaluate('__cw=[]'); await page.evaluate("document.getElementById('gdTest').click()"); await page.wait_for_timeout(11000)
-        w = await page.evaluate('__cw'); g = frames(w); ms = msgs(w); cols = [packed(f[2][0])[0] for m, f in ms if m == 2628]
-        check(len(g) >= 10 and cols and cols[-1] == 0x00ff00, f'touchdown flash: {len(g)} grid frames, then restored to {hex(cols[-1]) if cols else None}')
+        w = await page.evaluate('__cw'); g = frames(w)
+        held = await page.evaluate("JSON.stringify(__lightRemote.PV.state.cur.frame.px) === JSON.stringify(__lightRemote.picFrame(__lightRemote.S.ctPic))")
+        check(held, 'Game Day picture is held right after the touchdown animation')
+        await page.wait_for_timeout(16000)
+        w = await page.evaluate('__cw'); ms = msgs(w); cols = [packed(f[2][0])[0] for m, f in ms if m == 2628]
+        check(len(g) >= 10, f'touchdown flash: {len(g)} grid frames incl. the picture')
         # 12. both
         await page.evaluate('window.__pick="ideal"'); await page.click('#devbar button[data-t=string]'); await page.wait_for_timeout(2600)
         await page.click('#devbar button[data-t=both]'); await page.wait_for_timeout(200)

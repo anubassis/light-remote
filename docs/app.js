@@ -8,7 +8,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const DEFAULTS = { pvLayout: 'roof', curDims: null, power: false, color: [255, 0, 0], hue: 0, sat: 0, bri: 80,
   palette: ['#ff0000', '#00ff00'], speed: 50, runWhere: 'phone', lightsStyle: 0, reverse: false,
   musicStyle: 'pulse', sens: 60, onAt: '17:00', offAt: '23:00', onAtEn: false, offAtEn: false,
-  lightType: 'auto', gameDay: false, gdOpp: true, lampCount: 50, stripeK: 1, stripeMotion: 'swap', theme: null, gentle: false, deviceId: null, deviceName: null, target: 'string', curtainId: null, curtainName: null, ctText: 'GO HAWKS', ctStyle: 'hawks', preset: 'redgreen', sleepUntil: 0, fired: {} };
+  lightType: 'auto', gameDay: false, gdOpp: true, lampCount: 50, stripeK: 1, stripeMotion: 'swap', theme: null, gentle: false, deviceId: null, deviceName: null, target: 'string', curtainId: null, curtainName: null, ctText: 'GO HAWKS', ctStyle: 'hawks', ctPic: 'gameday', gdPic: true, preset: 'redgreen', sleepUntil: 0, fired: {} };
 let S;
 try { S = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('lightRemote') || '{}')); } catch { S = Object.assign({}, DEFAULTS); }
 const save = () => localStorage.setItem('lightRemote', JSON.stringify(S));
@@ -123,7 +123,7 @@ async function connectTo(dev, isRetry) {
 }
 function friendly(e) {
   const m = String(e && e.message || e);
-  if (/cancel/i.test(m)) return 'No lights picked.';
+  if (/cancel/i.test(m) || (e && e.name === 'NotFoundError')) return 'No lights picked.';
   if (/out of range|unreachable|failed|timeout|network/i.test(m)) return 'Could not reach the lights. Make sure they are plugged in and close by.';
   return m;
 }
@@ -140,7 +140,7 @@ function scheduleRetry() {
 }
 
 // kind: 'string' | 'curtain' | undefined (= whatever the switcher is missing)
-async function userConnect(kind) {
+async function userConnect(kind, quiet) {
   if (!kind) {
     if (toStr() && !B.connected) kind = S.target === 'both' && !C.connected ? 'any' : 'string';
     else if (toCur() && !C.connected) kind = 'curtain';
@@ -154,7 +154,11 @@ async function userConnect(kind) {
     }
     if (!toStr()) setTarget(C.connected ? 'both' : 'string');
     B.retry = 0; await connectTo(dev, false); return B.connected;
-  } catch (e) { toast(friendly(e), 4000); return false; }
+  } catch (e) {
+    // Backing out of the picker is not an error: stay quiet when we offered it, and keep it short when Eli tapped Connect.
+    if (quiet && (e && e.name === 'NotFoundError' || /cancel/i.test(String(e && e.message || e)))) return false;
+    toast(friendly(e), 4000); return false;
+  }
 }
 const userTapConnect = (k) => { noPrompt = false; return userConnect(k); };
 
@@ -262,7 +266,7 @@ let noPrompt = false;
 async function ready() {
   if (anyConn() || !hasBT) return true;
   if ((toStr() && B.connecting) || (toCur() && C.connecting)) return true;
-  if (!noPrompt) { const ok = await userConnect(); if (!ok) noPrompt = true; }
+  if (!noPrompt) { const ok = await userConnect(undefined, true); if (!ok) noPrompt = true; }
   return true;
 }
 const pend = { str: false, cur: false }; // lights that should be switched on once they connect
@@ -348,7 +352,7 @@ function startPx(kind) {
   startAnim(kind);
 }
 function stopAnim() { clearTimeout(anim.t); anim.gen++; anim.kind = null; PXS.limited = false; noteLimit(); current.kind = null; renderRunning(); keepAwake(needAwake()); }
-function stopAll() { stopAnim(); stopMusic(false); if (curTD.on) { curTD.on = false; renderCurtain(); } }
+function stopAll() { stopAnim(); stopMusic(false); markPic(false); holdAbort = true; if (curTD.on) { curTD.on = false; renderCurtain(); } }
 function tick() {
   if (!anim.kind || flashLock) return;
   clearTimeout(anim.t);
@@ -539,7 +543,7 @@ function hueChanged() {
   const c = mix(hsv(S.hue, 1, 1), [255, 255, 255], S.sat / 100);
   S.color = c.map(Math.round); updateColorUI(); save();
   if (anim.kind || music.on || current.kind === 'device') stopAll();
-  clearTimeout(hueDebounce);
+  clearTimeout(hueDebounce); holdAbort = true;
   ensureOn(); sendColor(S.color);
   markPreset(null);
 }
@@ -770,13 +774,14 @@ function setGameDay(on) {
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.gameDay) gdPoll(); });
 
 /* flashes: take over the lights, then put everything back */
+const PIC_HOLD_MS = 15000;
 const FLASH = { td: { ms: 10000, step: 220, bri: 100 }, small: { ms: 4000, step: 330, bri: 100 } };
-let flashing = false;
+let flashing = false, holdAbort = false;
 async function flash(kind) {
   if (flashing) return false;
   flashing = true; flashLock = true;
   const wasOn = S.power, curWasOn = C.on, prev = { anim: anim.kind, device: current.kind === 'device', music: music.on, curLook: curLast };
-  clearTimeout(anim.t); curTD.on = false;
+  clearTimeout(anim.t); curTD.on = false; holdAbort = false;
   const cols = [hex2rgb(SEA.navy), hex2rgb(SEA.green)];
   const cur = toCur(), grid = cur && gridOk() && kind === 'td';
   try {
@@ -801,7 +806,17 @@ async function flash(kind) {
     }
   } catch (e) { console.warn('flash failed', e); }
   PV.curDim(1);
+  if (kind === 'td' && grid && S.gdPic) { // after the touchdown animation, hold the Game Day picture for a while
+    try {
+      const G = curGrid(), px = picFrame(S.ctPic === 'gohawks' ? 'gohawks' : 'gameday'); cFrame(px, G.W, G.H);
+      if (toStr()) await sc1(hex2rgb(SEA.green), Math.min(S.bri, 70));
+      holdAbort = false; flashLock = false; // the picture is a hold, not a lock: anything Eli starts takes over at once
+      for (let t = 0; t < PIC_HOLD_MS && !holdAbort; t += 250) await sleep(250);
+    } catch (e) { console.warn('picture hold failed', e); }
+  }
+  const aborted = holdAbort; holdAbort = false;
   flashLock = false; flashing = false;
+  if (aborted) return true;
   // back to what it was doing
   if (prev.anim) { clearTimeout(anim.t); tick(); }
   else if (prev.device) sendDeviceFx();
@@ -847,7 +862,7 @@ function textBitmap(text, H) {
 async function showWords() {
   S.ctText = ($('ctText').value || '').trim().toUpperCase() || 'GO HAWKS'; save();
   if (!toCur()) setTarget(B.connected ? 'both' : 'curtain');
-  if (!C.connected && !noPrompt) { if (!(await userConnect('curtain'))) noPrompt = true; }
+  if (!C.connected && !noPrompt) { if (!(await userConnect('curtain', true))) noPrompt = true; }
   if (!gridOk()) { toast('The curtain did not report its size, so words are not available.', 4000); return; }
   stopAll(); curTD.on = false; ensureOn();
   const st = TEXT_STYLES[S.ctStyle] || TEXT_STYLES.hawks, bm = textBitmap(S.ctText, curGrid().H);
@@ -885,9 +900,74 @@ function tdFrame(i, ms) {
   }
   return px;
 }
+// Game Day picture: original pixel art (a bold 12 or GO HAWKS with a feather plume of our own design) in the three team colors.
+const TEAM = [[0, 34, 68], [105, 190, 40], [165, 172, 175]]; // navy #002244, action green #69BE28, wolf grey #A5ACAF
+function snapTeam(cx, W, H) {
+  const d = cx.getImageData(0, 0, W, H).data, px = new Array(W * H);
+  for (let p = 0; p < W * H; p++) {
+    let best = TEAM[0], bd = 1e9;
+    for (const c of TEAM) { const e = (c[0] - d[p * 4]) ** 2 + (c[1] - d[p * 4 + 1]) ** 2 + (c[2] - d[p * 4 + 2]) ** 2; if (e < bd) { bd = e; best = c; } }
+    px[p] = best;
+  }
+  return px;
+}
+// Our own feather motif, drawn by hand (Y = grey, G = green): one tall grey feather with a green one each side, each with a quill in the other color.
+const FEATHERS = [
+  '.........Y.........',
+  '........YYY........',
+  '.......YYYYY.......',
+  '..G....YYGYY....G..',
+  '.GGG..YYYGYYY..GGG.',
+  '.GYG..YYYGYYY..GYG.',
+  'GGYGG.YYYGYYY.GGYGG',
+  'GGYGG.YYYGYYY.GGYGG',
+  '.GYG...YYGYY...GYG.',
+  '.GYG....YGY....GYG.',
+  '..Y......G......Y..',
+  '.........G.........'
+];
+function featherArt(px, W, H, top, scale) {
+  const FW = FEATHERS[0].length, FH = FEATHERS.length, sw = Math.round(FW * scale), sh = Math.round(FH * scale), x0 = Math.round((W - sw) / 2);
+  for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) {
+    const ch = FEATHERS[Math.min(FH - 1, Math.floor(y / scale))][Math.min(FW - 1, Math.floor(x / scale))], X = x0 + x, Y = top + y;
+    if (ch !== '.' && X >= 0 && X < W && Y >= 0 && Y < H) px[Y * W + X] = ch === 'G' ? TEAM[1] : TEAM[2];
+  }
+}
+const _pic = { cv: null };
+function picFrame(kind) {
+  const { W, H } = curGrid();
+  if (!_pic.cv) _pic.cv = document.createElement('canvas');
+  const cv = _pic.cv; cv.width = W; cv.height = H; const cx = cv.getContext('2d');
+  const u = Math.min(W, H), navy = '#002244', green = '#69be28', gray = '#a5acaf';
+  cx.fillStyle = navy; cx.fillRect(0, 0, W, H);
+  cx.textAlign = 'center'; cx.textBaseline = 'middle';
+  if (kind === 'gohawks') {
+    cx.fillStyle = green; cx.font = `bold ${Math.round(u * 0.3)}px Arial, sans-serif`; cx.fillText('GO', W / 2, u * 0.56);
+    let fs = Math.round(u * 0.27); cx.fillStyle = gray;
+    while (fs > 5 && (cx.font = `bold ${fs}px Arial, sans-serif`, cx.measureText('HAWKS').width > W - 2)) fs--;
+    cx.fillText('HAWKS', W / 2, u * 0.84);
+  } else {
+    cx.fillStyle = green; cx.font = `bold ${Math.round(u * 0.5)}px Arial, sans-serif`; cx.fillText('12', W / 2, u * 0.72);
+    cx.fillStyle = gray; cx.fillRect(Math.round(W * 0.2), Math.round(u * 0.97) - 1, Math.round(W * 0.6), 1);
+  }
+  const px = snapTeam(cx, W, H);
+  featherArt(px, W, H, Math.max(1, Math.round(u * (kind === 'gohawks' ? 0.04 : 0.05))), Math.max(0.5, u / 30));
+  return px;
+}
+async function showPicture(kind) {
+  S.ctPic = kind; save();
+  if (!toCur()) setTarget(B.connected ? 'both' : 'curtain');
+  if (!C.connected && !noPrompt) { if (!(await userConnect('curtain', true))) noPrompt = true; }
+  stopAll(); curTD.on = false; ensureOn();
+  const G = curGrid(), px = picFrame(kind);
+  curLast = () => cFrame(px, G.W, G.H); curLast();
+  markPic();
+  toast(kind === 'gohawks' ? 'Go Hawks picture on the curtain' : 'Game Day picture on the curtain');
+}
+function markPic(on = true) { document.querySelectorAll('#ctPics button').forEach(b => b.classList.toggle('sel', on && b.dataset.v === S.ctPic)); }
 async function touchdown() {
   if (!toCur()) setTarget(B.connected ? 'both' : 'curtain');
-  if (!C.connected && !noPrompt && !curTD.on) { if (!(await userConnect('curtain'))) noPrompt = true; }
+  if (!C.connected && !noPrompt && !curTD.on) { if (!(await userConnect('curtain', true))) noPrompt = true; }
   if (!gridOk()) { flash('td'); return; }
   if (curTD.on) { curTD.on = false; renderCurtain(); if (curLast) curLast(); else curColor(S.color, S.bri, false); return; }
   stopAll(); ensureOn(); curTD.on = true; const gen = ++curTD.gen, t0 = Date.now(); let i = 0; renderCurtain();
@@ -942,6 +1022,9 @@ document.querySelectorAll('#devbar button').forEach(b => b.onclick = async () =>
 $('ctText').value = S.ctText; $('ctGo').onclick = showWords; $('ctText').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); showWords(); } };
 bindSeg('ctStyle', 'ctStyle');
 $('ctTD').onclick = touchdown;
+document.querySelectorAll('#ctPics button').forEach(b => b.onclick = () => { S.ctPic = b.dataset.v; showPicture(b.dataset.v); });
+markPic(false);
+$('gdPic').checked = S.gdPic; $('gdPic').onchange = (e) => { S.gdPic = e.target.checked; save(); };
 $('ctScenes').onclick = () => { document.querySelector('.tabs button[data-tab=effects]').click(); if (!C.connected) toast('Connect the curtain to load its scenes'); };
 $('scPrev').onclick = () => sceneStep(true); $('scNext').onclick = () => sceneStep(false);
 $('forgetCurtain').onclick = async () => {
@@ -1008,5 +1091,5 @@ autoReconnect();
 if (S.gameDay) setGameDay(true);
 window.__px = { PXS, pixelTick, THEMES };
 window.__gameDay = { GD, processGame, parseGame, flash, classify };
-window.__lightRemote = { S, B, P, C, CP, PV, swapSeconds, tdFrame, textBitmap, curtainPixels }; // for testing
+window.__lightRemote = { S, B, P, C, CP, PV, swapSeconds, tdFrame, picFrame, textBitmap, curtainPixels }; // for testing
 })();

@@ -25,3 +25,8 @@ The top of Home shows a night-time house. The string lights are dots along the r
 - Built-in patterns that run inside the lights (the string's "On the lights" patterns, curtain scenes, curtain scrolling words and color cycle) cannot be read back, so they are simulated and tagged "approximate".
 - Performance: static scenery is pre-rendered, drawing is capped at 20 to 30 fps, adapts down on slow phones, and pauses when hidden or on another tab.
 - Code: `docs/preview.js`; hooks in `docs/app.js` (`pvStr`, `pvCur`, `cColor` and friends). Test: `preview-test.py`.
+
+## Game Day pictures (curtain)
+The Curtain card has two original pixel-art pictures in navy #002244, action green #69BE28 and grey #A5ACAF, sized to the curtain's grid: **Game Day** (a bold 12 under a three-feather motif) and **Go Hawks** (GO / HAWKS under the same feathers). They are drawn in code (`picFrame` in `docs/app.js`); no team logo or image file is used. The house preview shows them too.
+Game Day card: "Show the Game Day picture on the curtain after a touchdown" (on by default). After the Touchdown animation the picture is held for 15 seconds, then the previous look returns; starting anything else takes over at once.
+Backing out of the Bluetooth picker when the app offered it on its own no longer shows a toast; tapping Connect and backing out still says "No lights picked."
