@@ -44,3 +44,8 @@ Sources: [nzrutman/hello_fairy_ble](https://github.com/nzrutman/hello_fairy_ble)
 [Control Hello Fairy BLE string lights with esphome](https://community.home-assistant.io/t/control-hello-fairy-ble-string-lights-with-esphome/818595) and the r/homeassistant thread "Reverse Engineering Hello Fairy / BLE lights".
 Colors, brightness, speed, stripes, themes, Seahawks Game Day flashes and the phone effects drive it as a single color at a time (no per-bulb paint); the 14 named scenes plus a 1-130 scene number run on the lights themselves.
 Not tested on real lights. Test: `python3 fairy-test.py` (mocked Hello Fairy light + string).
+
+## Hello Fairy: Seahawks theme and Game Day scoring
+The Fairy card on Home and the Themes tab (Fairy view) have a Seahawks section: solid Navy / Green / Gray, "Navy & Green" swap, a slow 3-color cycle (navy, green, gray) and a "12th Man" green pulse. The Fairy lights show one color at a time, so the moving ones are phone-run color changes using the documented color command.
+Game Day score flashes (touchdown, field goal/small, opponent dim pulse) reach the Hello Fairy lights whenever they are connected and the Game Day checkbox "Flash the Hello Fairy lights on a score" is on (default), even if the Fairy view is not selected. After the flash the Fairy goes back to its earlier look (color, built-in scene, or the running Seahawks pattern). There is no win celebration in the app.
+Test: `python3 fairy-sea-test.py`.

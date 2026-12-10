@@ -8,7 +8,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const DEFAULTS = { pvLayout: 'roof', curDims: null, power: false, color: [255, 0, 0], hue: 0, sat: 0, bri: 80,
   palette: ['#ff0000', '#00ff00'], speed: 50, runWhere: 'phone', lightsStyle: 0, reverse: false,
   musicStyle: 'pulse', sens: 60, onAt: '17:00', offAt: '23:00', onAtEn: false, offAtEn: false,
-  lightType: 'auto', gameDay: false, gdOpp: true, lampCount: 50, stripeK: 1, stripeMotion: 'swap', theme: null, gentle: false, deviceId: null, deviceName: null, fairyId: null, fairyName: null, fairyPreset: 0, target: 'string', curtainId: null, curtainName: null, ctText: 'GO HAWKS', ctStyle: 'hawks', ctMode: 'stream', ctSpeed: 50, ctPic: 'gameday', gdPic: true, preset: 'redgreen', sleepUntil: 0, fired: {} };
+  lightType: 'auto', gameDay: false, gdOpp: true, lampCount: 50, stripeK: 1, stripeMotion: 'swap', theme: null, gentle: false, deviceId: null, deviceName: null, fairyId: null, fairyName: null, gdFairy: true, fairyPreset: 0, target: 'string', curtainId: null, curtainName: null, ctText: 'GO HAWKS', ctStyle: 'hawks', ctMode: 'stream', ctSpeed: 50, ctPic: 'gameday', gdPic: true, preset: 'redgreen', sleepUntil: 0, fired: {} };
 let S;
 try { S = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('lightRemote') || '{}')); } catch { S = Object.assign({}, DEFAULTS); }
 const save = () => localStorage.setItem('lightRemote', JSON.stringify(S));
@@ -241,12 +241,17 @@ async function autoReconnectFairy() {
   } catch {}
 }
 // Hello Fairy commands. Each one is sent only when the lights are connected; the house preview is driven separately.
-let fLast = null;
-function fairyColor(c, bri, stream) { if (fairOn()) { fLast = null; F.color(c, bri == null ? S.bri : bri, stream); } }
-function fairyPower(on) { if (fairOn()) { if (!on) fLast = null; F.power(on); } }
+// fSnap = what the Fairy lights are showing now, so a score flash can put it back.
+let fLast = null, fSnap = null;
+function fairyColor(c, bri, stream, force) {
+  if (flashLock && !force) return false;
+  if (fairOn() || (force && F.connected)) { const b = bri == null ? S.bri : bri; fLast = null; fSnap = { type: 'color', c: c.slice(), bri: b }; F.color(c, b, stream); }
+}
+function fairyPower(on, force) { if (fairOn() || (force && F.connected)) { if (!on) { fLast = null; fSnap = { type: 'off' }; } F.power(on); } }
 function fairyPreset(n) {
   n = Math.max(1, Math.min(FP.MAX_PRESET, Math.round(+n) || 1)); S.fairyPreset = n; save();
   fLast = () => fairyPreset(n);
+  fSnap = { type: 'preset', n };
   if (fairOn()) { F.setPreset(n, S.bri); F.setSpeed(S.speed); }
   renderFairy();
 }
@@ -441,7 +446,7 @@ function startPx(kind) {
   startAnim(kind);
 }
 function stopAnim() { clearTimeout(anim.t); anim.gen++; anim.kind = null; PXS.limited = false; noteLimit(); current.kind = null; renderRunning(); keepAwake(needAwake()); }
-function stopAll() { stopAnim(); stopMusic(false); stopScroll(); markPic(false); holdAbort = true; if (curTD.on) { curTD.on = false; renderCurtain(); } }
+function stopAll() { fsStop(false); stopAnim(); stopMusic(false); stopScroll(); markPic(false); holdAbort = true; if (curTD.on) { curTD.on = false; renderCurtain(); } }
 function tick() {
   if (!anim.kind || flashLock) return;
   clearTimeout(anim.t);
@@ -866,26 +871,93 @@ function setGameDay(on) {
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.gameDay) gdPoll(); });
 
+
+/* ---------- Hello Fairy: Seahawks theme (phone-run color changes; the Fairy lights show one color at a time) ---------- */
+const FS = { kind: null, t: null, i: 0, phase: 0, gen: 0 };
+const FS_KINDS = {
+  swap:  { name: 'Navy & Green swap', pal: ['navy', 'green'], ms: 1500 },
+  cycle: { name: 'Slow 3-color cycle', pal: ['navy', 'green', 'gray'], ms: 4000 },
+  pulse: { name: '12th Man pulse', pal: ['green'], ms: 250, period: 14 }   // green breathing, about 3.5 s per breath
+};
+function fsStep() {
+  if (!FS.kind) return;
+  const gen = FS.gen, k = FS_KINDS[FS.kind];
+  if (FS.kind === 'pulse') {
+    const lvl = 0.12 + 0.88 * (0.5 - 0.5 * Math.cos(2 * Math.PI * FS.phase / k.period)); FS.phase++;
+    fairySend([hex2rgb(SEA.green)], Math.max(5, S.bri * lvl));
+  } else {
+    fairySend([hex2rgb(SEA[k.pal[FS.i % k.pal.length]])], S.bri); FS.i++;
+  }
+  FS.t = setTimeout(() => { if (FS.gen === gen) fsStep(); }, k.ms);
+}
+// send a color to the Fairy lights only (not the iDeal string or curtain), and show it on the preview
+function fairySend(cols, bri) {
+  const c = cols[0]; pvStr({ solid: c, bri });
+  fairyColor(c, bri, false, true);
+}
+async function fsStart(kind) {
+  if (!(await ready())) return;
+  stopAll();
+  if (F.connected && !toFai()) addDev('f');
+  FS.kind = kind; FS.i = 0; FS.phase = 0; FS.gen++;
+  ensureOn(); keepAwake(true);
+  fLast = null;
+  fsStep(); renderFs();
+  if (!F.connected) toast('Preview only. Connect the Hello Fairy lights to see it on them.', 3500);
+}
+function fsStop(restore) {
+  if (!FS.kind) return;
+  clearTimeout(FS.t); FS.gen++; FS.kind = null; fLast = null;
+  keepAwake(needAwake());
+  if (restore) fairySend([S.color], S.bri);
+  renderFs();
+}
+function resumeFs() { if (FS.kind) { clearTimeout(FS.t); FS.gen++; fsStep(); } }
+function renderFs() {
+  document.querySelectorAll('[data-fs]').forEach(b => b.classList.toggle('sel', b.dataset.fs === FS.kind));
+}
+async function fsSolid(name) {
+  stopAll(); S.color = hex2rgb(SEA[name]); save();
+  if (await ready()) { ensureOn(); fairySend([S.color], S.bri); }
+  updateColorUI(); markPreset(null);
+}
+function buildFs() {
+  document.querySelectorAll('.fySea').forEach(card => {
+    card.querySelectorAll('[data-solid]').forEach(b => b.onclick = () => fsSolid(b.dataset.solid));
+    card.querySelectorAll('[data-fs]').forEach(b => b.onclick = () => { if (FS.kind === b.dataset.fs) fsStop(true); else fsStart(b.dataset.fs); });
+  });
+}
+
 /* flashes: take over the lights, then put everything back */
 const PIC_HOLD_MS = 15000;
 const FLASH = { td: { ms: 10000, step: 220, bri: 100 }, small: { ms: 4000, step: 330, bri: 100 } };
 let flashing = false, holdAbort = false;
+// Score flashes reach the Hello Fairy lights whenever they are connected and the Game Day checkbox allows it, whatever view is selected.
+const gdF = () => F.connected && S.gdFairy !== false;
+function fRestore(snap) {
+  if (!gdF() || !snap) return;
+  if (snap.type === 'preset') { F.setPreset(snap.n, S.bri); F.setSpeed(S.speed); fSnap = snap; }
+  else if (snap.type === 'off') { F.power(false); fSnap = snap; }
+  else F.color(snap.c, snap.bri, false);
+}
 async function flash(kind) {
   if (flashing) return false;
   flashing = true; flashLock = true;
-  const wasOn = S.power, curWasOn = C.on, prev = { fLook: fLast, anim: anim.kind, device: current.kind === 'device', music: music.on, curLook: curLast };
-  clearTimeout(anim.t); curTD.on = false; holdAbort = false; stopScroll();
+  const wasOn = S.power, curWasOn = C.on, prev = { fSnap: fSnap, fs: FS.kind, anim: anim.kind, device: current.kind === 'device', music: music.on, curLook: curLast };
+  clearTimeout(anim.t); clearTimeout(FS.t); FS.gen++; curTD.on = false; holdAbort = false; stopScroll();
   const cols = [hex2rgb(SEA.navy), hex2rgb(SEA.green)];
   const cur = toCur(), grid = cur && gridOk() && kind === 'td';
   try {
-    if (!wasOn) { PV.power(true); fairyPower(true); await send1(P.Cmd.power(true, B.type)); }
+    if (!wasOn) { PV.power(true); if (gdF() && !S.power) F.power(true); await send1(P.Cmd.power(true, B.type)); }
     if (curOn() && !C.on) C.power(true);
     if (kind === 'opp') {
       const base = S.color; // short dim pulse in the current look
       for (let i = 0; i < 2; i++) {
         if (curOn()) C.brightness(Math.max(5, S.bri * 0.12)); PV.curDim(0.12);
+        if (gdF()) F.color(base, 12, false);
         await sc1(base, 12); await sleep(450);
         if (curOn()) C.brightness(S.bri); PV.curDim(1);
+        if (gdF()) F.color(base, S.bri, false);
         await sc1(base, S.bri); await sleep(450);
       }
     } else {
@@ -893,6 +965,7 @@ async function flash(kind) {
       while (Date.now() - t0 < f.ms) {
         const c = cols[i % 2];
         if (cur) { if (grid) { const G = curGrid(); cFrame(tdFrame(i, Date.now() - t0), G.W, G.H); } else cColor(c, false); }
+        if (gdF()) F.color(c, f.bri, false);
         i++;
         await sc1(c, f.bri); await sleep(f.step);
       }
@@ -903,6 +976,7 @@ async function flash(kind) {
     try {
       const G = curGrid(), px = picFrame(S.ctPic === 'gohawks' ? 'gohawks' : 'gameday'); cFrame(px, G.W, G.H);
       if (toStr()) await sc1(hex2rgb(SEA.green), Math.min(S.bri, 70));
+      if (gdF()) F.color(hex2rgb(SEA.green), Math.min(S.bri, 70), false);
       holdAbort = false; flashLock = false; // the picture is a hold, not a lock: anything Eli starts takes over at once
       for (let t = 0; t < PIC_HOLD_MS && !holdAbort; t += 250) await sleep(250);
     } catch (e) { console.warn('picture hold failed', e); }
@@ -914,14 +988,15 @@ async function flash(kind) {
   if (prev.anim) { clearTimeout(anim.t); tick(); }
   else if (prev.device) sendDeviceFx();
   else if (!prev.music) sendStrColor(S.color, S.bri, false);
-  if (prev.fLook && !prev.anim && !prev.device && !prev.music) { fLast = prev.fLook; fLast(); }
+  if (prev.fs) { FS.kind = prev.fs; resumeFs(); }
+  else if (gdF()) fRestore(prev.fSnap || { type: 'color', c: S.color, bri: S.bri });
   if (cur && !prev.anim && !prev.device) { if (prev.curLook) prev.curLook(); else if (!prev.music) curColor(S.color, S.bri, false); }
-  if (!wasOn) { S.power = false; setPowerUI(); fairyPower(false); await send1(P.Cmd.power(false, B.type)); }
+  if (!wasOn) { S.power = false; setPowerUI(); if (gdF()) F.power(false); await send1(P.Cmd.power(false, B.type)); }
   if (curOn() && !curWasOn && !S.power) { C.on = false; C.power(false); }
   return true;
 }
 async function send1(steps) { send(steps, false); await idle(); }
-async function sc1(c, bri) { sendStrColor(c, bri, false); await idle(); }
+async function sc1(c, bri) { const b = bri == null ? S.bri : bri; pvStr({ solid: c, bri: b }); send(P.Cmd.color(c[0], c[1], c[2], b, B.type), false); await idle(); }
 async function testFlash(kind) { flash(kind); }
 
 /* ---------- curtain: grid effects, words, touchdown, scenes ---------- */
@@ -1134,6 +1209,7 @@ function renderScenes() {
 function markScene(k) { if (k !== undefined) { S.scene = k; save(); } document.querySelectorAll('#scenes .fx').forEach(b => b.classList.toggle('sel', +b.dataset.k === S.scene && C.mode === 'scene')); }
 async function sceneStep(back) { if (!C.connected) { toast('Connect the curtain first'); return; } stopAll(); curTD.on = false; ensureOn(); curLast = null; pvCur({ scene: { title: '', idx: (S.sceneN = (S.sceneN || 0) + (back ? -1 : 1)) } }); C.next(back); S.scene = -1; markScene(); }
 function renderFairy() {
+  const th = $('fySeaThemes'); if (th) th.classList.toggle('hidden', !toFai());
   const card = $('fairyCard'); if (!card) return;
   card.classList.toggle('hidden', !toFai());
   $('fairySub').textContent = F.connected ? (S.fairyName || 'Connected') + ' · connected' : F.connecting ? 'Connecting…' : 'Tap Hello Fairy at the top to connect';
@@ -1204,7 +1280,8 @@ document.querySelectorAll('#devbar button').forEach(b => b.onclick = async () =>
   else if (t === 'string' && !B.connected && !B.connecting) await userTapConnect('string');
   else if (t === 'fairy' && !F.connected && !F.connecting) await userTapConnect('fairy');
 });
-buildFairy();
+buildFairy(); buildFs();
+$('gdFairy').checked = S.gdFairy !== false; $('gdFairy').onchange = (e) => { S.gdFairy = e.target.checked; save(); };
 $('ctText').value = S.ctText; $('ctGo').onclick = showWords;
 $('ctText').onchange = () => { if (curScroll.on) { curScroll.on = false; showWords(); } };
 bindSeg('ctMode', 'ctMode', () => { if (curScroll.on || C.mode === 'text') { stopScroll(); showWords(); } });
@@ -1282,5 +1359,5 @@ autoReconnect();
 if (S.gameDay) setGameDay(true);
 window.__px = { PXS, pixelTick, THEMES };
 window.__gameDay = { GD, processGame, parseGame, flash, classify };
-window.__lightRemote = { S, B, P, C, CP, F, FP, PV, swapSeconds, tdFrame, picFrame, scrollStrip, scrollFrame, curScroll, textBitmap, curtainPixels }; // for testing
+window.__lightRemote = { S, B, P, C, CP, F, FP, FS, PV, swapSeconds, tdFrame, picFrame, scrollStrip, scrollFrame, curScroll, textBitmap, curtainPixels }; // for testing
 })();

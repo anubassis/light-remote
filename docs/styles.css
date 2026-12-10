@@ -131,3 +131,4 @@ body.pvOpen{overflow:hidden}
 .fyDebug{margin-top:10px}.fyDebug summary{padding:10px 2px;font-weight:700}
 .fyDebug pre{max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-all;font-size:12px;line-height:1.35;background:#05070f;border-radius:10px;padding:10px;margin:6px 0}
 #fairyScenes .fx{min-height:60px;background:var(--card2)}
+.fySea .dots{margin:10px 0 6px}.fySea .dots button.sel,.fySea .seg button.sel{outline:3px solid #fff}

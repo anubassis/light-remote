@@ -47,6 +47,19 @@
     <div class="heroHead">
       <div><h2>Hello Fairy</h2><div class="sub" id="fairySub">Tap Hello Fairy at the top to connect</div></div>
     </div>
+    <div class="fySea">
+      <div class="lbl">Seahawks theme <small>(navy, action green, wolf gray)</small></div>
+      <div class="dots">
+        <button data-solid="navy" style="background:#002244">Navy</button>
+        <button data-solid="green" style="background:#69BE28;color:#111;text-shadow:none">Green</button>
+        <button data-solid="gray" style="background:#A5ACAF;color:#111;text-shadow:none">Gray</button>
+      </div>
+      <div class="seg three">
+        <button data-fs="swap">Navy &amp; Green<small>swap back and forth</small></button>
+        <button data-fs="cycle">3-color cycle<small>slow: navy, green, gray</small></button>
+        <button data-fs="pulse">12th Man<small>green pulse</small></button>
+      </div>
+    </div>
     <div class="lbl">Built-in scenes <small>(keep going on the lights)</small></div>
     <div class="grid two" id="fairyScenes"></div>
     <div class="seg"><button id="fyPrev">&larr; Previous</button><button id="fyNext">Next &rarr;</button></div>
@@ -155,6 +168,7 @@
     </div>
     <label class="toggle"><span>Dim pulse when the other team scores</span><input type="checkbox" id="gdOpp"></label>
     <label class="toggle"><span>Show the Game Day picture on the curtain after a touchdown</span><input type="checkbox" id="gdPic"></label>
+    <label class="toggle"><span>Flash the Hello Fairy lights on a score</span><input type="checkbox" id="gdFairy"></label>
     <div class="seg">
       <button id="gdTest">Test flash<small>touchdown</small></button>
       <button id="gdTestFg">Test small flash<small>field goal</small></button>
@@ -234,6 +248,22 @@
 <!-- THEMES -->
 <section id="tab-themes" class="tab">
   <p class="hint">Tap a theme to set its colors and start a matching effect. You can change anything afterwards.</p>
+  <div class="card fairy fySea hidden" id="fySeaThemes">
+    <h3 class="sect">Hello Fairy: Seahawks</h3>
+    <div class="fySea">
+      <div class="lbl">Seahawks theme <small>(navy, action green, wolf gray)</small></div>
+      <div class="dots">
+        <button data-solid="navy" style="background:#002244">Navy</button>
+        <button data-solid="green" style="background:#69BE28;color:#111;text-shadow:none">Green</button>
+        <button data-solid="gray" style="background:#A5ACAF;color:#111;text-shadow:none">Gray</button>
+      </div>
+      <div class="seg three">
+        <button data-fs="swap">Navy &amp; Green<small>swap back and forth</small></button>
+        <button data-fs="cycle">3-color cycle<small>slow: navy, green, gray</small></button>
+        <button data-fs="pulse">12th Man<small>green pulse</small></button>
+      </div>
+    </div>
+  </div>
   <div class="presets" id="themes"></div>
 </section>
 
