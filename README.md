@@ -1,4 +1,4 @@
-# Light Remote (iDeal LED string lights + SmartDawn curtain, Web Bluetooth)
+# Light Remote (iDeal LED string lights + SmartDawn curtain + Hello Fairy lights, Web Bluetooth)
 
 Open https://anubassis.github.io/light-remote/ in Chrome on Android, tap **Connect**, pick the `IDL-...` lights.
 
@@ -34,3 +34,13 @@ Backing out of the Bluetooth picker when the app offered it on its own no longer
 ## Scrolling words: two modes
 - **Smooth** (default): the phone draws the words and sends the curtain shifted pictures (like Touchdown), at a steady speed set by the Scroll speed slider (about 3 to 30 columns a second; the position follows the clock, so a slow Bluetooth link drops frames instead of slowing the text). The house preview shows the same frames. Needs the app open. Tap Stop to end it.
 - **On the curtain**: sends the curtain its own scroll-text command (`ScrollTextUpdate3`, direction 1 = left, as in the SmartDawn app), so it keeps scrolling without the phone. Not yet confirmed on a real curtain; the preview marks it approximate.
+
+## Hello Fairy lights (`Hello Fairy-XXXX`)
+Pick **Fairy** in the switcher. The picker lists devices whose Bluetooth name starts with `Hello Fairy`. If yours is not listed (some models advertise without a name), open the Hello Fairy card and tap **Can't find them? Show every Bluetooth device**; the card also has a device log (copy it to share what the lights advertise).
+Protocol (`docs/fairy.js`), packets are `AA cmd len payload checksum` with checksum = sum of the earlier bytes mod 256, no encryption documented:
+service `49535343-fe7d-4ae5-8fa9-9fafd205e455`, write `49535343-8841-43f4-a8d4-ecbe34729bb3`, notify `49535343-1e4d-4bd9-ba61-23c647249616`;
+power `AA 02 01 0x`, color `AA 03 07 01 HHHH SSSS VVVV` (hue 0-359, sat/value 0-1000), scene `AA 03 04 02 PP VVVV` (1-130), speed `AA 0C 01 SS`, status `AA 01 00 AB`.
+Sources: [nzrutman/hello_fairy_ble](https://github.com/nzrutman/hello_fairy_ble) (`PROTOCOL_STRING.md`, `const.py`, `api.py`), the Home Assistant community thread
+[Control Hello Fairy BLE string lights with esphome](https://community.home-assistant.io/t/control-hello-fairy-ble-string-lights-with-esphome/818595) and the r/homeassistant thread "Reverse Engineering Hello Fairy / BLE lights".
+Colors, brightness, speed, stripes, themes, Seahawks Game Day flashes and the phone effects drive it as a single color at a time (no per-bulb paint); the 14 named scenes plus a 1-130 scene number run on the lights themselves.
+Not tested on real lights. Test: `python3 fairy-test.py` (mocked Hello Fairy light + string).

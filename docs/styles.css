@@ -121,3 +121,13 @@ body.pvOpen{overflow:hidden}
 
 .ctSlider{margin:10px 0 6px}
 .curtain .go.sel{background:#fff;color:#111}
+
+/* Hello Fairy */
+.devbar{grid-template-columns:1.5fr 1.1fr .95fr .75fr}
+.fairy{background:linear-gradient(135deg,rgba(60,20,90,.8),rgba(255,120,200,.14)),var(--card)}
+.fairy .grid{margin:8px 0}.fairy .seg{margin:8px 0}
+.fairy .count{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:8px 0}
+.fairy .count input{width:96px;min-height:48px;font:inherit;font-weight:700;text-align:center;color:var(--txt);background:var(--card2);border:0;border-radius:12px}
+.fyDebug{margin-top:10px}.fyDebug summary{padding:10px 2px;font-weight:700}
+.fyDebug pre{max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-all;font-size:12px;line-height:1.35;background:#05070f;border-radius:10px;padding:10px;margin:6px 0}
+#fairyScenes .fx{min-height:60px;background:var(--card2)}

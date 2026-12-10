@@ -16,6 +16,7 @@
   <nav class="devbar" id="devbar" aria-label="Which lights">
     <button data-t="string"><span class="dot"></span>String lights</button>
     <button data-t="curtain"><span class="dot"></span>Curtain</button>
+    <button data-t="fairy" aria-label="Hello Fairy lights"><span class="dot"></span>Fairy</button>
     <button data-t="both"><span class="dot"></span>Both</button>
   </nav>
 </header>
@@ -40,6 +41,19 @@
       <svg viewBox="0 0 24 24" width="56" height="56"><path d="M12 3v9" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" fill="none"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" fill="none"/></svg>
     </button>
     <div id="powerLabel" class="powerLabel">Lights off</div>
+  </div>
+
+  <div class="card fairy hidden" id="fairyCard">
+    <div class="heroHead">
+      <div><h2>Hello Fairy</h2><div class="sub" id="fairySub">Tap Hello Fairy at the top to connect</div></div>
+    </div>
+    <div class="lbl">Built-in scenes <small>(keep going on the lights)</small></div>
+    <div class="grid two" id="fairyScenes"></div>
+    <div class="seg"><button id="fyPrev">&larr; Previous</button><button id="fyNext">Next &rarr;</button></div>
+    <div class="count"><span>Scene number (1 to 130)</span><input id="fyNum" class="cntIn" type="number" inputmode="numeric" min="1" max="130"></div>
+    <p class="hint">Colors, brightness, speed, stripes, themes and phone effects all work on these lights. They use the lights' own single color mode, so a stripe or per-light effect shows as its colors in turn rather than a different color on each bulb.</p>
+    <button class="wide ghost" id="fyAll">Can't find them? Show every Bluetooth device</button>
+    <details class="fyDebug"><summary>Hello Fairy device log</summary><pre id="fyLog"></pre><button class="wide ghost" id="fyCopy">Copy log</button></details>
   </div>
 
   <div class="card curtain hidden" id="curtainCard">
@@ -262,6 +276,7 @@
     <div class="sub" id="devInfo"></div>
     <button class="wide ghost" id="forgetBtn">Forget the string lights</button>
     <button class="wide ghost" id="forgetCurtain">Forget the curtain</button>
+    <button class="wide ghost" id="forgetFairy">Forget the Hello Fairy lights</button>
   </details>
 </section>
 </main>
@@ -279,6 +294,7 @@
 <input type="color" id="colorInput" class="hiddenInput">
 <script src="protocol.js"></script>
 <script src="curtain.js"></script>
+<script src="fairy.js"></script>
 <script src="preview.js"></script>
 <script src="effects.js"></script>
 <script src="app.js"></script>
