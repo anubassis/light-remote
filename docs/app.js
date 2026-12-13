@@ -8,7 +8,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const DEFAULTS = { pvLayout: 'roof', curDims: null, power: false, color: [255, 0, 0], hue: 0, sat: 0, bri: 80,
   palette: ['#ff0000', '#00ff00'], speed: 50, runWhere: 'phone', lightsStyle: 0, reverse: false,
   musicStyle: 'pulse', sens: 60, onAt: '17:00', offAt: '23:00', onAtEn: false, offAtEn: false,
-  lightType: 'auto', gameDay: false, gdOpp: true, lampCount: 50, stripeK: 1, stripeMotion: 'swap', theme: null, gentle: false, deviceId: null, deviceName: null, fairyId: null, fairyName: null, gdFairy: true, fairyPreset: 0, target: 'string', curtainId: null, curtainName: null, ctText: 'GO HAWKS', ctStyle: 'hawks', ctMode: 'stream', ctSpeed: 50, ctPic: 'gameday', gdPic: true, preset: 'redgreen', sleepUntil: 0, fired: {} };
+  lightType: 'auto', gameDay: false, gdOpp: true, lampCount: 50, stripeK: 1, stripeMotion: 'swap', theme: null, gentle: false, deviceId: null, deviceName: null, fairyId: null, fairyName: null, gdFairy: true, fairyPreset: 0, target: 'string', curtainId: null, curtainName: null, strings: null, strSel: 'all', ctText: 'GO HAWKS', ctStyle: 'hawks', ctMode: 'stream', ctSpeed: 50, ctPic: 'gameday', gdPic: true, preset: 'redgreen', sleepUntil: 0, fired: {} };
 let S;
 try { S = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('lightRemote') || '{}')); } catch { S = Object.assign({}, DEFAULTS); }
 const save = () => localStorage.setItem('lightRemote', JSON.stringify(S));
@@ -32,6 +32,49 @@ const NAMES = { '#ff0000': 'Red', '#00ff00': 'Green', '#ffffff': 'White', '#0000
 /* ---------- Bluetooth ---------- */
 const B = { device: null, cmd: null, data: null, type: 'TYPE2', fw: '', connected: false, connecting: false, wantConnected: false, retry: 0, retryT: null };
 const hasBT = !!(navigator.bluetooth);
+/* Several iDeal strings can be paired (for example two permanent outdoor strings). B is the first string link, kept under its
+   old name for the tests; XS holds any further strings. Each link has its own connection, retry and write queue. */
+Object.assign(B, { id: null, name: null, label: null, queue: [], pumping: false, idleWaiters: [], disc: null });
+const XS = [];
+function newLink() { return { device: null, cmd: null, data: null, type: 'TYPE2', fw: '', connected: false, connecting: false, wantConnected: false, retry: 0, retryT: null, id: null, name: null, label: null, queue: [], pumping: false, idleWaiters: [], disc: null }; }
+const links = () => [B].concat(XS);
+function linkOf(dev) { return links().find(l => l.device === dev || (dev && l.id && l.id === dev.id)); }
+function freeLink() {
+  if (!B.id && !B.device && !B.connected && !B.connecting) return B;
+  const l = newLink(); XS.push(l); return l;
+}
+// Remembered strings: S.strings = [{ id, name, label }]. Older saves only had S.deviceId / S.deviceName.
+function defaultLabel(name, idx) {
+  const n = String(name || '').toUpperCase();
+  if (n.includes('2FA4AB')) return 'Outdoor String 1';
+  if (n.includes('D6BD6D')) return 'Outdoor String 2';
+  return idx === 0 ? 'String lights' : 'Outdoor String ' + (idx + 1);
+}
+function migrateStrings() {
+  if (!Array.isArray(S.strings)) S.strings = S.deviceId ? [{ id: S.deviceId, name: S.deviceName || '', label: defaultLabel(S.deviceName, 0) }] : [];
+  S.strings = S.strings.filter(x => x && x.id);
+  S.strings.forEach((x, i) => { if (!x.label) x.label = defaultLabel(x.name, i); });
+  if (S.strSel !== 'all' && !S.strings.some(x => x.id === S.strSel)) S.strSel = 'all';
+}
+migrateStrings();
+const multi = () => S.strings.length > 1;
+function syncPrimary() { const p = S.strings[0]; S.deviceId = p ? p.id : null; S.deviceName = p ? (p.name || null) : null; }
+function rememberString(link, dev) {
+  let rec = S.strings.find(x => x.id === dev.id);
+  if (!rec) { rec = { id: dev.id, name: dev.name || 'IDL lights', label: defaultLabel(dev.name, S.strings.length) }; S.strings.push(rec); }
+  else if (dev.name) rec.name = dev.name;
+  link.id = rec.id; link.name = rec.name; link.label = rec.label;
+  syncPrimary(); save();
+}
+const labelOf = (l) => { const rec = S.strings.find(x => x.id === l.id); return (rec && rec.label) || l.label || l.name || 'String lights'; };
+const selId = () => (multi() && S.strSel !== 'all' && S.strings.some(x => x.id === S.strSel)) ? S.strSel : 'all';
+// Strings the controls are aimed at.
+function selLinks() { const id = selId(); return id === 'all' ? links() : links().filter(l => l.id === id); }
+const selLabel = () => { const id = selId(); if (id === 'all') return 'All strings'; const rec = S.strings.find(x => x.id === id); return rec ? rec.label : 'All strings'; };
+const strAnyConn = () => links().some(l => l.connected);
+const strSelConn = () => selLinks().some(l => l.connected);
+const strConnRetry = () => links().some(l => l.connecting && l.retry);
+
 
 function setStatus(state, text) {
   const btn = $('connBtn'); btn.className = 'conn ' + state; $('connText').textContent = text;
@@ -42,39 +85,39 @@ const TSET = { string: 's', curtain: 'c', fairy: 'f' };
 function tset() {
   if (S.target !== 'both') return TSET[S.target] || 's';
   const k = new Set();
-  if (S.deviceId || B.connected || B.connecting) k.add('s');
+  if (S.deviceId || S.strings.length || B.connected || B.connecting) k.add('s');
   if (S.curtainId || C.connected || C.connecting) k.add('c');
   if (S.fairyId || F.connected || F.connecting) k.add('f');
   for (const x of ['s', 'c', 'f']) if (k.size < 2) k.add(x);
   return [...k].join('');
 }
 const toStr = () => tset().includes('s'), toCur = () => tset().includes('c'), toFai = () => tset().includes('f');
-const curOn = () => toCur() && C.connected, strOn = () => toStr() && B.connected, fairOn = () => toFai() && F.connected;
+const curOn = () => toCur() && C.connected, strOn = () => toStr() && strSelConn(), fairOn = () => toFai() && F.connected;
 const anyConn = () => strOn() || curOn() || fairOn();
 // After picking a new light: aim at it plus whatever is already connected.
 function targetOf(set) { return set.size > 1 ? 'both' : ({ s: 'string', c: 'curtain', f: 'fairy' }[[...set][0]] || 'string'); }
-function addDev(letter) { const set = new Set([letter]); if (B.connected) set.add('s'); if (C.connected) set.add('c'); if (F.connected) set.add('f'); setTarget(targetOf(set)); }
+function addDev(letter) { const set = new Set([letter]); if (strAnyConn()) set.add('s'); if (C.connected) set.add('c'); if (F.connected) set.add('f'); setTarget(targetOf(set)); }
 function refreshStatus() {
   document.body.classList.toggle('curOnly', S.target === 'curtain' || S.target === 'fairy'); // hides the iDeal-only controls
   document.body.classList.toggle('fairyOn', toFai());
   document.querySelectorAll('#devbar button').forEach(b => {
     const t = b.dataset.t; b.classList.toggle('sel', t === S.target);
-    if (t === 'both') b.lastChild.textContent = (S.fairyId || F.connected) && (S.deviceId || B.connected) && (S.curtainId || C.connected) ? 'All' : 'Both';
-    if (t === 'string') { b.classList.toggle('live', B.connected); b.classList.toggle('busy', !B.connected && B.connecting); }
+    if (t === 'both') b.lastChild.textContent = (S.fairyId || F.connected) && (S.deviceId || strAnyConn()) && (S.curtainId || C.connected) ? 'All' : 'Both';
+    if (t === 'string') { b.classList.toggle('live', strAnyConn()); b.classList.toggle('busy', !strAnyConn() && links().some(l => l.connecting)); }
     if (t === 'curtain') { b.classList.toggle('live', C.connected); b.classList.toggle('busy', !C.connected && C.connecting); }
     if (t === 'fairy') { b.classList.toggle('live', F.connected); b.classList.toggle('busy', !F.connected && F.connecting); }
   });
-  renderCurtain(); renderFairy();
+  renderCurtain(); renderFairy(); renderStrings();
   PV.targets(toStr() || toFai(), toCur());
-  const live = (toStr() ? B.connected : true) && (toCur() ? C.connected : true) && (toFai() ? F.connected : true) && anyConn();
+  const live = (toStr() ? strSelConn() : true) && (toCur() ? C.connected : true) && (toFai() ? F.connected : true) && anyConn();
   $('pvLive').textContent = live ? 'Live on your lights' : anyConn() ? 'Live on some lights' : 'Preview only';
   $('pvLive').dataset.live = anyConn() ? '1' : '';
   if (!hasBT) return setStatus('off', 'Open in Chrome');
   const wantS = toStr(), wantC = toCur(), wantF = toFai();
-  const missing = (wantS && !B.connected) || (wantC && !C.connected) || (wantF && !F.connected);
-  if ((wantS && B.connecting && !B.connected) || (wantC && C.connecting && !C.connected) || (wantF && F.connecting && !F.connected)) return setStatus('busy', (B.retry || C.retry || F.retry) ? 'Reconnecting…' : 'Connecting…');
+  const missing = (wantS && !strSelConn()) || (wantC && !C.connected) || (wantF && !F.connected);
+  if ((wantS && selLinks().some(l => l.connecting) && !strSelConn()) || (wantC && C.connecting && !C.connected) || (wantF && F.connecting && !F.connected)) return setStatus('busy', (strConnRetry() || C.retry || F.retry) ? 'Reconnecting…' : 'Connecting…');
   if (!missing) return setStatus('on', 'Connected');
-  if (tset().length > 1 && anyConn()) return setStatus('off', 'Add ' + (wantS && !B.connected ? 'string' : wantC && !C.connected ? 'curtain' : 'Hello Fairy'));
+  if (tset().length > 1 && anyConn()) return setStatus('off', 'Add ' + (wantS && !strSelConn() ? 'string' : wantC && !C.connected ? 'curtain' : 'Hello Fairy'));
   setStatus('off', 'Connect');
 }
 
@@ -115,33 +158,38 @@ async function readFirmware(chars) {
   return '';
 }
 
-function attach(dev) {
-  if (B.device === dev) return;
-  B.device = dev;
-  dev.addEventListener('gattserverdisconnected', onDisconnect);
+function attach(link, dev) {
+  if (link.device === dev) return;
+  if (link.device && link.disc) link.device.removeEventListener('gattserverdisconnected', link.disc);
+  link.device = dev;
+  link.disc = () => onDisconnect(link);
+  dev.addEventListener('gattserverdisconnected', link.disc);
 }
 
-async function connectTo(dev, isRetry) {
-  attach(dev);
-  B.wantConnected = true; B.connecting = true; refreshStatus();
+async function connectTo(dev, isRetry, link) {
+  link = link || linkOf(dev) || freeLink();
+  attach(link, dev);
+  link.wantConnected = true; link.connecting = true; refreshStatus();
   try {
     const server = await dev.gatt.connect();
     const chars = await findChars(server);
-    B.cmd = chars.cmd; B.data = chars.data;
+    link.cmd = chars.cmd; link.data = chars.data;
     if (chars.notify) { try { await chars.notify.startNotifications(); } catch {} } // some controllers want this before accepting commands
-    B.fw = await readFirmware(chars);
-    B.type = S.lightType === 'auto' ? P.detectType(B.fw) : S.lightType;
-    S.deviceId = dev.id; S.deviceName = dev.name || 'IDL lights'; save();
+    link.fw = await readFirmware(chars);
+    link.type = S.lightType === 'auto' ? P.detectType(link.fw) : S.lightType;
+    const known = S.strings.some(x => x.id === dev.id);
+    rememberString(link, dev);
+    if (!isRetry && !known && multi()) S.strSel = 'all';
     await sleep(1800); // controller re-applies its own last state ~1.5-2 s after connecting
-    B.connected = true; B.connecting = false; B.retry = 0; refreshStatus(); updateInfo();
-    if (!isRetry) toast('Connected to ' + S.deviceName);
-    if (pend.str && S.power) { send(P.Cmd.power(true, B.type)); } pend.str = false;
+    link.connected = true; link.connecting = false; link.retry = 0; refreshStatus(); updateInfo();
+    if (!isRetry) toast('Connected to ' + (multi() ? labelOf(link) + ' (' + (link.name || 'string lights') + ')' : S.deviceName));
+    if (pend.str && S.power) { sendTo(link, P.Cmd.power(true, link.type)); } pend.str = false;
     if (anim.kind || music.on) { /* keep running effect */ }
     else if (lastAction) lastAction();
   } catch (e) {
-    B.connecting = false; B.connected = false; refreshStatus();
+    link.connecting = false; link.connected = false; refreshStatus();
     if (!isRetry) toast(friendly(e), 4500);
-    scheduleRetry();
+    scheduleRetry(link);
   }
 }
 function friendly(e) {
@@ -150,26 +198,30 @@ function friendly(e) {
   if (/out of range|unreachable|failed|timeout|network/i.test(m)) return 'Could not reach the lights. Make sure they are plugged in and close by.';
   return m;
 }
-function onDisconnect() {
-  B.connected = false; B.cmd = B.data = null; refreshStatus();
-  if (B.wantConnected) scheduleRetry();
+function onDisconnect(link) {
+  link = link || B;
+  link.connected = false; link.cmd = link.data = null; refreshStatus();
+  if (link.wantConnected) scheduleRetry(link);
 }
-function scheduleRetry() {
-  if (!B.wantConnected || !B.device) return;
-  clearTimeout(B.retryT);
-  const wait = Math.min(15000, 1000 * Math.pow(2, B.retry++));
-  B.connecting = true; refreshStatus();
-  B.retryT = setTimeout(() => { if (!B.connected && B.wantConnected) connectTo(B.device, true); }, wait);
+function scheduleRetry(link) {
+  link = link || B;
+  if (!link.wantConnected || !link.device) return;
+  clearTimeout(link.retryT);
+  const wait = Math.min(15000, 1000 * Math.pow(2, link.retry++));
+  link.connecting = true; refreshStatus();
+  link.retryT = setTimeout(() => { if (!link.connected && link.wantConnected) connectTo(link.device, true, link); }, wait);
 }
 
 // kind: 'string' | 'curtain' | undefined (= whatever the switcher is missing)
 async function userConnect(kind, quiet) {
   if (!kind) {
     const needC = toCur() && !C.connected, needF = toFai() && !F.connected;
-    if (toStr() && !B.connected) kind = (needC || needF) ? 'any' : 'string';
+    if (toStr() && !strAnyConn()) kind = (needC || needF) ? 'any' : 'string';
     else if (needC) kind = needF ? 'any' : 'curtain';
     else if (needF) kind = 'fairy';
-    else { toast('Connected to ' + [strOn() && S.deviceName, curOn() && S.curtainName, fairOn() && S.fairyName].filter(Boolean).join(' and ')); return true; }
+    else if (toStr() && selId() !== 'all' && !strSelConn()) { const l = selLinks()[0]; if (l && l.device) { l.retry = 0; await connectTo(l.device, false, l); return l.connected; } kind = 'string'; }
+    else if (toStr() && multi() && !strSelConn()) kind = 'string';
+    else { toast('Connected to ' + [strOn() && (multi() ? selLabel() : S.deviceName), curOn() && S.curtainName, fairOn() && S.fairyName].filter(Boolean).join(' and ')); return true; }
   }
   try {
     const dev = await pickDevice(kind); if (!dev) return false;
@@ -182,7 +234,7 @@ async function userConnect(kind, quiet) {
       C.retry = 0; await connectCurtain(dev, false); return C.connected;
     }
     if (!toStr()) addDev('s');
-    B.retry = 0; await connectTo(dev, false); return B.connected;
+    const link = linkOf(dev) || freeLink(); link.retry = 0; await connectTo(dev, false, link); return link.connected;
   } catch (e) {
     // Backing out of the picker is not an error: stay quiet when we offered it, and keep it short when Eli tapped Connect.
     if (quiet && (e && e.name === 'NotFoundError' || /cancel/i.test(String(e && e.message || e)))) return false;
@@ -314,44 +366,64 @@ async function autoReconnectCurtain() {
 }
 async function autoReconnect() {
   autoReconnectCurtain(); autoReconnectFairy();
-  if (!hasBT || !S.deviceId || !navigator.bluetooth.getDevices) return;
+  const ids = S.strings.map(x => x.id);
+  if (!hasBT || !ids.length || !navigator.bluetooth.getDevices) return;
   try {
     const devs = await navigator.bluetooth.getDevices();
-    const dev = devs.find(d => d.id === S.deviceId);
-    if (!dev) return;
-    attach(dev); B.wantConnected = true;
-    if (dev.watchAdvertisements) {
-      const ac = new AbortController();
-      dev.addEventListener('advertisementreceived', () => { ac.abort(); if (!B.connected && !B.connecting) connectTo(dev, true); }, { once: true });
-      try { await dev.watchAdvertisements({ signal: ac.signal }); } catch {}
+    for (const rec of S.strings.slice()) {
+      const dev = devs.find(d => d.id === rec.id);
+      if (!dev) continue;
+      const link = linkOf(dev) || (links().find(l => l.id === rec.id)) || freeLink();
+      link.id = rec.id; link.name = rec.name; link.label = rec.label;
+      attach(link, dev); link.wantConnected = true;
+      if (dev.watchAdvertisements) {
+        const ac = new AbortController();
+        dev.addEventListener('advertisementreceived', () => { ac.abort(); if (!link.connected && !link.connecting) connectTo(dev, true, link); }, { once: true });
+        try { await dev.watchAdvertisements({ signal: ac.signal }); continue; } catch {}
+      }
+      connectTo(dev, true, link);
     }
-    connectTo(dev, true);
   } catch {}
 }
 
-/* write queue: one GATT op at a time; streaming writes collapse so the newest color wins */
-const queue = []; let pumping = false; let idleWaiters = [];
-const idle1 = () => (!pumping && !queue.length) ? Promise.resolve() : new Promise(r => idleWaiters.push(r));
+/* write queues: one GATT op at a time per string; streaming writes collapse so the newest color wins.
+   Each string link has its own queue, so two strings are written side by side. */
+const idleLink = (l) => (!l.pumping && !l.queue.length) ? Promise.resolve() : new Promise(r => l.idleWaiters.push(r));
+const idle1 = () => Promise.all(links().map(idleLink));
 const idle = () => Promise.all([idle1(), C.idle(), F.idle()]);
-function send(steps, stream) {
-  if (!B.connected || !toStr()) return false;
-  if (stream) { for (let i = queue.length - 1; i >= 0; i--) if (queue[i].stream) queue.splice(i, 1); }
-  queue.push({ steps, stream }); pump(); return true;
+// steps may be an array, or a function of the link's light type (older TYPE1 vs newer TYPE2 commands).
+function queueOn(l, steps, stream) {
+  const st = typeof steps === 'function' ? steps(l.type) : steps;
+  if (stream) { for (let i = l.queue.length - 1; i >= 0; i--) if (l.queue[i].stream) l.queue.splice(i, 1); }
+  l.queue.push({ steps: st, stream }); pump(l);
 }
-async function pump() {
-  if (pumping) return; pumping = true;
-  while (queue.length && B.connected) {
-    const job = queue.shift();
+function sendTo(l, steps, stream) { if (!l || !l.connected) return false; queueOn(l, steps, stream); return true; }
+// Normal controls go to the selected string(s). Score flashes (flashLock) reach every connected string.
+function sendTargets() {
+  if (flashLock || flashAll) return toStr() ? links().filter(l => l.connected) : [];
+  if (!toStr()) return [];
+  return selLinks().filter(l => l.connected);
+}
+function send(steps, stream) {
+  const t = sendTargets();
+  if (!t.length) return false;
+  t.forEach(l => queueOn(l, steps, stream));
+  return true;
+}
+async function pump(l) {
+  if (l.pumping) return; l.pumping = true;
+  while (l.queue.length && l.connected) {
+    const job = l.queue.shift();
     for (const st of job.steps) {
       try {
-        const ch = st.t === 'data' ? B.data : B.cmd; if (!ch) continue;
+        const ch = st.t === 'data' ? l.data : l.cmd; if (!ch) continue;
         const bytes = st.t === 'cmd' ? await P.encryptBlock(st.b) : st.b;
         if (ch.writeValueWithoutResponse) { try { await ch.writeValueWithoutResponse(bytes); } catch { await ch.writeValueWithResponse(bytes); } }
         else await ch.writeValue(bytes);
       } catch (e) { console.warn('write failed', e); }
     }
   }
-  queue.length = 0; pumping = false; idleWaiters.splice(0).forEach(r => r());
+  l.queue.length = 0; l.pumping = false; l.idleWaiters.splice(0).forEach(r => r());
 }
 // Ensure connected; if not, start the connect flow from this tap.
 // Starting something never needs the lights: the house preview runs regardless. We offer to connect once; if that is
@@ -359,7 +431,7 @@ async function pump() {
 let noPrompt = false;
 async function ready() {
   if (anyConn() || !hasBT) return true;
-  if ((toStr() && B.connecting) || (toCur() && C.connecting)) return true;
+  if ((toStr() && links().some(l => l.connecting)) || (toCur() && C.connecting)) return true;
   if (!noPrompt) { const ok = await userConnect(undefined, true); if (!ok) noPrompt = true; }
   return true;
 }
@@ -374,7 +446,7 @@ function sendColor(c, bri, stream = true) {
   if (toCur()) curColor(c, bri, stream);
   return sendStrColor(c, bri, stream);
 }
-function sendStrColor(c, bri, stream = true) { const b = bri == null ? S.bri : bri; pvStr({ solid: c, bri: b }); fairyColor(c, b, stream); return send(P.Cmd.color(c[0], c[1], c[2], b, B.type), stream); }
+function sendStrColor(c, bri, stream = true) { const b = bri == null ? S.bri : bri; pvStr({ solid: c, bri: b }); fairyColor(c, b, stream); return send(t => P.Cmd.color(c[0], c[1], c[2], b, t), stream); }
 // Curtain commands: each one updates the house preview, and is sent to the curtain only when it is connected.
 let curLast = null;
 function cColor(rgb, stream = true) { curLast = () => cColor(rgb, false); pvCur({ solid: rgb }); if (curOn()) C.color(rgb, stream); }
@@ -388,7 +460,7 @@ const gridOk = () => !C.connected || C.gridReady; // preview assumes a grid unti
 function curColor(c, bri, stream = true) { const f = bri == null ? 1 : Math.max(0, Math.min(1, bri / Math.max(1, S.bri))); return cColor(c.map(v => v * f), stream); }
 function ensureOn() {
   if (toStr() && !strOn()) pend.str = true; if (toCur() && !curOn()) pend.cur = true; if (toFai() && !fairOn()) pend.fai = true;
-  if (!S.power) { S.power = true; save(); setPowerUI(); send(P.Cmd.power(true, B.type)); fairyPower(true); } if (curOn() && !C.on) { C.on = true; C.power(true); }
+  if (!S.power) { S.power = true; save(); setPowerUI(); send(t => P.Cmd.power(true, t)); fairyPower(true); } if (curOn() && !C.on) { C.on = true; C.power(true); }
 }
 
 async function solid(c) {
@@ -400,7 +472,7 @@ async function solid(c) {
 // Built-in pattern on the string lights: the preview can only approximate it.
 function sendDeviceFx() {
   pvStr({ sim: { id: S.lightsStyle, pal: S.palette.map(hex2rgb), speed: S.speed, reverse: S.reverse }, bri: S.bri });
-  send(P.Cmd.effect(S.lightsStyle, { speed: S.speed, brightness: S.bri, reverse: S.reverse, palette: S.palette.map(hex2rgb) }, B.type));
+  send(t => P.Cmd.effect(S.lightsStyle, { speed: S.speed, brightness: S.bri, reverse: S.reverse, palette: S.palette.map(hex2rgb) }, t));
   if (toCur()) cColors(S.palette.map(hex2rgb), swapSeconds() * 1000, 3);
 }
 function startDeviceFx(id) {
@@ -408,7 +480,7 @@ function startDeviceFx(id) {
   S.lightsStyle = id; save(); current.kind = 'device';
   lastAction = () => { ensureOn(); sendDeviceFx(); };
   lastAction(); renderRunning();
-  if (strOn() && B.type === 'TYPE1') toast('Older lights use their own built-in colors for patterns.', 3500);
+  if (strOn() && selLinks().some(l => l.connected && l.type === 'TYPE1')) toast('Older lights use their own built-in colors for patterns.', 3500);
 }
 
 /* ---------- phone-driven animations ---------- */
@@ -442,7 +514,7 @@ function startAnim(kind) {
   keepAwake(true); tick(); renderRunning();
 }
 function startPx(kind) {
-  if (B.type === 'TYPE1' && kind !== 'breathing') toast('Older lights may not support per-light effects. If nothing changes, use the Red & Green card.', 5000);
+  if (selLinks().some(l => l.type === 'TYPE1') && kind !== 'breathing') toast('Older lights may not support per-light effects. If nothing changes, use the Red & Green card.', 5000);
   startAnim(kind);
 }
 function stopAnim() { clearTimeout(anim.t); anim.gen++; anim.kind = null; PXS.limited = false; noteLimit(); current.kind = null; renderRunning(); keepAwake(needAwake()); }
@@ -710,7 +782,7 @@ function stopMusic(restore = true) {
 async function setPower(on) {
   S.power = on; save(); setPowerUI();
   if (!on) stopAll();
-  send(P.Cmd.power(on, B.type));
+  send(t => P.Cmd.power(on, t));
   fairyPower(on);
   if (curOn()) { C.on = on; C.power(on); }
 }
@@ -738,10 +810,10 @@ function checkTimers() {
 setInterval(checkTimers, 15000);
 
 function updateInfo() {
-  const a = S.deviceName ? `String lights: ${S.deviceName}${B.fw ? ' · firmware ' + B.fw : ''} · using ${B.type === 'TYPE1' ? 'older' : 'newer'} light commands` : 'No string lights remembered yet.';
+  const a = !S.strings.length ? 'No string lights remembered yet.' : S.strings.map(rec => { const l = links().find(x => x.id === rec.id); const nm = multi() ? rec.label + ' (' + (rec.name || 'string') + ')' : (rec.name || S.deviceName); return `String lights: ${nm}${l && l.fw ? ' · firmware ' + l.fw : ''}${l ? ' · using ' + (l.type === 'TYPE1' ? 'older' : 'newer') + ' light commands' : ''}${multi() ? (l && l.connected ? ' · connected' : ' · not connected') : ''}`; }).join('\n');
   const i = C.info, b = S.curtainName ? `Curtain: ${S.curtainName}${i && i.fv ? ' · firmware ' + i.fv : ''}${C.gridReady ? ` · ${i.width} × ${i.height} grid` : ''}` : 'No curtain remembered yet.';
   const f = S.fairyName ? `Hello Fairy: ${S.fairyName}` : 'No Hello Fairy lights remembered yet.';
-  $('devInfo').innerHTML = ''; [a, b, f].forEach(t => { const d = document.createElement('div'); d.textContent = t; $('devInfo').appendChild(d); });
+  $('devInfo').innerHTML = ''; a.split('\n').concat([b, f]).forEach(t => { const d = document.createElement('div'); d.textContent = t; $('devInfo').appendChild(d); });
 }
 
 
@@ -931,7 +1003,7 @@ function buildFs() {
 /* flashes: take over the lights, then put everything back */
 const PIC_HOLD_MS = 15000;
 const FLASH = { td: { ms: 10000, step: 220, bri: 100 }, small: { ms: 4000, step: 330, bri: 100 } };
-let flashing = false, holdAbort = false;
+let flashing = false, holdAbort = false, flashAll = false;
 // Score flashes reach the Hello Fairy lights whenever they are connected and the Game Day checkbox allows it, whatever view is selected.
 const gdF = () => F.connected && S.gdFairy !== false;
 function fRestore(snap) {
@@ -942,13 +1014,13 @@ function fRestore(snap) {
 }
 async function flash(kind) {
   if (flashing) return false;
-  flashing = true; flashLock = true;
+  flashing = true; flashLock = true; flashAll = true;
   const wasOn = S.power, curWasOn = C.on, prev = { fSnap: fSnap, fs: FS.kind, anim: anim.kind, device: current.kind === 'device', music: music.on, curLook: curLast };
   clearTimeout(anim.t); clearTimeout(FS.t); FS.gen++; curTD.on = false; holdAbort = false; stopScroll();
   const cols = [hex2rgb(SEA.navy), hex2rgb(SEA.green)];
   const cur = toCur(), grid = cur && gridOk() && kind === 'td';
   try {
-    if (!wasOn) { PV.power(true); if (gdF() && !S.power) F.power(true); await send1(P.Cmd.power(true, B.type)); }
+    if (!wasOn) { PV.power(true); if (gdF() && !S.power) F.power(true); await send1(t => P.Cmd.power(true, t)); }
     if (curOn() && !C.on) C.power(true);
     if (kind === 'opp') {
       const base = S.color; // short dim pulse in the current look
@@ -983,20 +1055,26 @@ async function flash(kind) {
   }
   const aborted = holdAbort; holdAbort = false;
   flashLock = false; flashing = false;
+  flashAll = !aborted; // putting the strings back reaches every string the flash took over
   if (aborted) return true;
   // back to what it was doing
-  if (prev.anim) { clearTimeout(anim.t); tick(); }
+  if (prev.anim) {
+    clearTimeout(anim.t); tick();
+    // strings the running effect is not aimed at go back to the plain color instead of staying on the flash color
+    if (flashAll && selId() !== 'all') links().filter(l => l.connected && !selLinks().includes(l)).forEach(l => sendTo(l, t => P.Cmd.color(S.color[0], S.color[1], S.color[2], S.bri, t)));
+  }
   else if (prev.device) sendDeviceFx();
   else if (!prev.music) sendStrColor(S.color, S.bri, false);
   if (prev.fs) { FS.kind = prev.fs; resumeFs(); }
   else if (gdF()) fRestore(prev.fSnap || { type: 'color', c: S.color, bri: S.bri });
   if (cur && !prev.anim && !prev.device) { if (prev.curLook) prev.curLook(); else if (!prev.music) curColor(S.color, S.bri, false); }
-  if (!wasOn) { S.power = false; setPowerUI(); if (gdF()) F.power(false); await send1(P.Cmd.power(false, B.type)); }
+  if (!wasOn) { S.power = false; setPowerUI(); if (gdF()) F.power(false); await send1(t => P.Cmd.power(false, t)); }
   if (curOn() && !curWasOn && !S.power) { C.on = false; C.power(false); }
+  if (flashAll) { try { await idle(); } catch {} if (prev.music && music.on) setTimeout(() => { flashAll = false; }, 300); else flashAll = false; }
   return true;
 }
 async function send1(steps) { send(steps, false); await idle(); }
-async function sc1(c, bri) { const b = bri == null ? S.bri : bri; pvStr({ solid: c, bri: b }); send(P.Cmd.color(c[0], c[1], c[2], b, B.type), false); await idle(); }
+async function sc1(c, bri) { const b = bri == null ? S.bri : bri; pvStr({ solid: c, bri: b }); send(t => P.Cmd.color(c[0], c[1], c[2], b, t), false); await idle(); }
 async function testFlash(kind) { flash(kind); }
 
 /* ---------- curtain: grid effects, words, touchdown, scenes ---------- */
@@ -1249,7 +1327,7 @@ function buildFairy() {
     F.want = false; clearTimeout(F.retryT); if (current.kind === 'fairy') stopAll();
     try { F.device && F.device.forget ? await F.device.forget() : F.device && F.device.gatt.disconnect(); } catch {}
     F.disconnected(); F.device = null; S.fairyId = S.fairyName = null;
-    S.target = targetOf(new Set([B.connected && 's', C.connected && 'c'].filter(Boolean))); save(); refreshStatus(); updateInfo(); toast('Hello Fairy lights forgotten.');
+    S.target = targetOf(new Set([strAnyConn() && 's', C.connected && 'c'].filter(Boolean))); save(); refreshStatus(); updateInfo(); toast('Hello Fairy lights forgotten.');
   };
   renderFairyLog();
 }
@@ -1261,6 +1339,95 @@ function renderCurtain() {
   $('ctGo').textContent = curScroll.on ? 'Stop' : 'Show'; $('ctGo').classList.toggle('sel', curScroll.on);
   $('ctTD').classList.toggle('sel', curTD.on);
   $('ctTD').firstChild.textContent = curTD.on ? 'Stop touchdown' : 'Touchdown!';
+}
+
+/* ---------- outdoor strings: pick, add, rename, forget ---------- */
+function renderStrings() {
+  const card = $('strCard'); if (!card) return;
+  card.classList.toggle('hidden', !(toStr() && S.strings.length));
+  if (!(toStr() && S.strings.length)) return;
+  const list = $('strList'), sel = selId();
+  list.innerHTML = '';
+  const mk = (id, label, sub, live, busy) => {
+    const b = document.createElement('button'); b.className = 'strPick' + (live ? ' live' : busy ? ' busy' : '');
+    b.classList.toggle('sel', sel === id || !multi()); b.dataset.id = id;
+    const d = document.createElement('span'); d.className = 'dot'; b.appendChild(d);
+    const t = document.createElement('span'); t.textContent = label; if (sub) { const sm = document.createElement('small'); sm.textContent = sub; t.appendChild(sm); } b.appendChild(t);
+    b.onclick = () => pickString(id);
+    return b;
+  };
+  if (multi()) list.appendChild(mk('all', 'All strings', S.strings.length + ' strings', links().length > 0 && S.strings.every(r => links().some(l => l.id === r.id && l.connected)), false));
+  S.strings.forEach(rec => {
+    const l = links().find(x => x.id === rec.id);
+    const row = document.createElement('div'); row.className = 'strRow';
+    const st = l && l.connected ? (multi() ? rec.name : 'connected') : l && l.connecting ? 'connecting…' : 'tap to connect';
+    row.appendChild(mk(rec.id, multi() ? rec.label : rec.label + (rec.name && rec.label !== rec.name ? ' · ' + rec.name : ''), st, l && l.connected, l && l.connecting));
+    const e = document.createElement('button'); e.className = 'strEdit'; e.textContent = '✎'; e.setAttribute('aria-label', 'Rename ' + rec.label);
+    e.onclick = () => renameString(rec.id); row.appendChild(e);
+    if (multi()) { const x = document.createElement('button'); x.className = 'strDrop'; x.textContent = '×'; x.setAttribute('aria-label', 'Forget ' + rec.label); x.onclick = () => forgetString(rec.id); row.appendChild(x); }
+    list.appendChild(row);
+  });
+  $('strSub').textContent = multi() ? (sel === 'all' ? 'Buttons control all strings' : 'Buttons control ' + selLabel() + ' only') : 'Add your second outdoor string here';
+  $('strAdd').textContent = '+ Add another string';
+}
+async function pickString(id) {
+  S.strSel = id; save(); refreshStatus();
+  if (id === 'all') {
+    // reconnect any remembered string that is not connected, without opening the picker
+    for (const rec of S.strings) {
+      const l = links().find(x => x.id === rec.id);
+      if (l && l.device && !l.connected && !l.connecting) { l.retry = 0; connectTo(l.device, true, l); }
+    }
+    if (!strAnyConn() && !noPrompt) { /* nothing remembered reachable: let Connect handle it */ }
+    return;
+  }
+  const l = links().find(x => x.id === id);
+  if (l && l.connected) return;
+  if (l && l.device) { l.retry = 0; await connectTo(l.device, false, l); return; }
+  // not reachable silently (for example Bluefy has no getDevices): ask the user to pick it
+  noPrompt = false;
+  const rec = S.strings.find(x => x.id === id);
+  toast('Pick ' + (rec ? (rec.name || rec.label) : 'the string') + ' in the list', 3500);
+  await userConnect('string');
+}
+async function addString() {
+  noPrompt = false;
+  try {
+    const dev = await pickDevice('string'); if (!dev) return;
+    if (isCurtainDev(dev) || isFairyDev(dev)) { toast('That is not a string light. Pick one whose name starts with ISP- or IDL-.', 4000); return; }
+    const had = S.strings.some(x => x.id === dev.id);
+    if (!toStr()) addDev('s');
+    const link = linkOf(dev) || freeLink(); link.retry = 0;
+    await connectTo(dev, false, link);
+    if (link.connected && had) toast('That string was already added: ' + labelOf(link));
+    if (link.connected) { S.strSel = 'all'; save(); refreshStatus(); }
+  } catch (e) {
+    if (e && e.name === 'NotFoundError' || /cancel/i.test(String(e && e.message || e))) return;
+    toast(friendly(e), 4000);
+  }
+}
+function renameString(id) {
+  const rec = S.strings.find(x => x.id === id); if (!rec) return;
+  const v = window.prompt('Name for ' + (rec.name || 'this string') + ':', rec.label);
+  if (v == null) return;
+  const t = v.trim().slice(0, 30); if (!t) return;
+  rec.label = t; const l = links().find(x => x.id === id); if (l) l.label = t;
+  save(); refreshStatus(); updateInfo();
+}
+async function forgetString(id) {
+  const rec = S.strings.find(x => x.id === id); if (!rec) return;
+  if (!window.confirm('Forget ' + rec.label + '? You can add it again later.')) return;
+  const l = links().find(x => x.id === id);
+  if (l) {
+    l.wantConnected = false; clearTimeout(l.retryT);
+    try { l.device && l.device.forget ? await l.device.forget() : l.device && l.device.gatt.disconnect(); } catch {}
+    if (l.device && l.disc) l.device.removeEventListener('gattserverdisconnected', l.disc);
+    l.device = null; l.connected = false; l.connecting = false; l.id = l.name = l.label = null;
+    const k = XS.indexOf(l); if (k >= 0) XS.splice(k, 1);
+  }
+  S.strings = S.strings.filter(x => x.id !== id);
+  if (S.strSel === id) S.strSel = 'all';
+  syncPrimary(); save(); refreshStatus(); updateInfo(); toast(rec.label + ' forgotten.');
 }
 
 /* ---------- wire up ---------- */
@@ -1277,10 +1444,11 @@ $('connBtn').onclick = () => userTapConnect();
 document.querySelectorAll('#devbar button').forEach(b => b.onclick = async () => {
   const t = b.dataset.t; setTarget(t);
   if (t === 'curtain' && !C.connected && !C.connecting) await userTapConnect('curtain');
-  else if (t === 'string' && !B.connected && !B.connecting) await userTapConnect('string');
+  else if (t === 'string' && !strAnyConn() && !links().some(l => l.connecting)) await userTapConnect('string');
   else if (t === 'fairy' && !F.connected && !F.connecting) await userTapConnect('fairy');
 });
 buildFairy(); buildFs();
+$('strAdd').onclick = addString;
 $('gdFairy').checked = S.gdFairy !== false; $('gdFairy').onchange = (e) => { S.gdFairy = e.target.checked; save(); };
 $('ctText').value = S.ctText; $('ctGo').onclick = showWords;
 $('ctText').onchange = () => { if (curScroll.on) { curScroll.on = false; showWords(); } };
@@ -1298,7 +1466,7 @@ $('scPrev').onclick = () => sceneStep(true); $('scNext').onclick = () => sceneSt
 $('forgetCurtain').onclick = async () => {
   C.want = false; clearTimeout(C.retryT); curTD.on = false; stopScroll();
   try { C.device && C.device.forget ? await C.device.forget() : C.device && C.device.gatt.disconnect(); } catch {}
-  C.disconnected(); C.device = null; C.info = null; C.effects = []; S.curtainId = S.curtainName = null; S.target = targetOf(new Set([F.connected && 'f', B.connected && 's'].filter(Boolean))); save(); refreshStatus(); renderScenes(); updateInfo(); toast('Curtain forgotten.');
+  C.disconnected(); C.device = null; C.info = null; C.effects = []; S.curtainId = S.curtainName = null; S.target = targetOf(new Set([F.connected && 'f', strAnyConn() && 's'].filter(Boolean))); save(); refreshStatus(); renderScenes(); updateInfo(); toast('Curtain forgotten.');
 };
 $('powerBtn').onclick = async () => { if (await ready()) setPower(!S.power); };
 $('heroGo').onclick = heroToggle;
@@ -1331,11 +1499,15 @@ $('sens').value = S.sens; $('sensOut').textContent = S.sens + '%';
 $('sens').oninput = (e) => { S.sens = +e.target.value; $('sensOut').textContent = S.sens + '%'; save(); };
 ['onAt', 'offAt'].forEach(k => { $(k).value = S[k]; $(k).onchange = (e) => { S[k] = e.target.value; save(); }; });
 ['onAtEn', 'offAtEn'].forEach(k => { $(k).checked = S[k]; $(k).onchange = (e) => { S[k] = e.target.checked; save(); keepAwake(needAwake()); if (e.target.checked) toast('Keep this page open for the timer to work'); }; });
-$('lightType').value = S.lightType; $('lightType').onchange = (e) => { S.lightType = e.target.value; save(); B.type = S.lightType === 'auto' ? P.detectType(B.fw) : S.lightType; updateInfo(); };
+$('lightType').value = S.lightType; $('lightType').onchange = (e) => { S.lightType = e.target.value; save(); links().forEach(l => { l.type = S.lightType === 'auto' ? P.detectType(l.fw) : S.lightType; }); updateInfo(); };
 $('forgetBtn').onclick = async () => {
-  B.wantConnected = false; clearTimeout(B.retryT); stopAll();
-  try { B.device && B.device.forget ? await B.device.forget() : B.device && B.device.gatt.disconnect(); } catch {}
-  B.device = null; B.connected = false; S.deviceId = S.deviceName = null; save(); refreshStatus(); updateInfo(); toast('Forgotten. Tap Connect to pick lights again.');
+  stopAll();
+  for (const l of links()) {
+    l.wantConnected = false; clearTimeout(l.retryT);
+    try { l.device && l.device.forget ? await l.device.forget() : l.device && l.device.gatt.disconnect(); } catch {}
+    l.device = null; l.connected = false; l.connecting = false; l.id = l.name = l.label = null;
+  }
+  XS.length = 0; S.strings = []; S.strSel = 'all'; syncPrimary(); save(); refreshStatus(); updateInfo(); toast('Forgotten. Tap Connect to pick lights again.');
 };
 
 $('gdGo').onclick = () => setGameDay(!S.gameDay);

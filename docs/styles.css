@@ -132,3 +132,16 @@ body.pvOpen{overflow:hidden}
 .fyDebug pre{max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-all;font-size:12px;line-height:1.35;background:#05070f;border-radius:10px;padding:10px;margin:6px 0}
 #fairyScenes .fx{min-height:60px;background:var(--card2)}
 .fySea .dots{margin:10px 0 6px}.fySea .dots button.sel,.fySea .seg button.sel{outline:3px solid #fff}
+
+/* outdoor strings picker */
+.strList{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 4px}
+.strList button.strPick{flex:1 1 40%;min-height:52px;border-radius:14px;background:var(--card2);font-weight:700;display:flex;align-items:center;justify-content:center;gap:8px;padding:6px 10px;text-align:center}
+.strList button.strPick .dot{flex:none;width:9px;height:9px;border-radius:50%;background:#666}
+.strList button.strPick.live .dot{background:var(--grn);box-shadow:0 0 6px var(--grn)}
+.strList button.strPick.busy .dot{background:var(--acc)}
+.strList button.strPick.sel{background:#fff;color:#111}
+.strList button.strPick small{display:block;font-weight:500;font-size:12px;opacity:.7}
+.strList .strRow{flex:1 1 100%;display:flex;gap:8px}
+.strList .strRow .strPick{flex:1}
+.strList button.strEdit,.strList button.strDrop{flex:none;width:48px;min-height:52px;border-radius:14px;background:var(--card2);font-size:18px}
+.strs .wide{margin-bottom:4px}

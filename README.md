@@ -49,3 +49,14 @@ Not tested on real lights. Test: `python3 fairy-test.py` (mocked Hello Fairy lig
 The Fairy card on Home and the Themes tab (Fairy view) have a Seahawks section: solid Navy / Green / Gray, "Navy & Green" swap, a slow 3-color cycle (navy, green, gray) and a "12th Man" green pulse. The Fairy lights show one color at a time, so the moving ones are phone-run color changes using the documented color command.
 Game Day score flashes (touchdown, field goal/small, opponent dim pulse) reach the Hello Fairy lights whenever they are connected and the Game Day checkbox "Flash the Hello Fairy lights on a score" is on (default), even if the Fairy view is not selected. After the flash the Fairy goes back to its earlier look (color, built-in scene, or the running Seahawks pattern). There is no win celebration in the app.
 Test: `python3 fairy-sea-test.py`.
+
+## Two or more iDeal strings (Outdoor String 1 and Outdoor String 2)
+The Home tab has an **Outdoor strings** card (shown in the String lights view once a string is remembered). It lists each remembered string with its label
+(default **Outdoor String 1** for `ISP-2FA4AB` and **Outdoor String 2** for `ISP-D6BD6D`) and, when there are two or more, an **All strings** choice.
+- **+ Add another string** opens the Bluetooth picker (names starting `IDL-` or `ISP-`); the picked string is added instead of replacing the first one.
+- Tap a string to aim the buttons (power, colors, brightness, effects, stripes, themes, music, timers) at just that string, or tap **All strings** to control them together.
+- The pencil renames a string; the × forgets just that one string (Timers > Extras > "Forget the string lights" forgets all of them).
+- Every remembered string reconnects on its own when the page opens, where the browser supports `getDevices` (Chrome on Android). In Bluefy on iPhone, tap a string marked "tap to connect" and pick it again.
+- Seahawks Game Day score flashes reach every connected string, whatever string is selected, and afterwards each string goes back to its earlier look.
+- Saves from before this change (a single `deviceId`) are carried over automatically.
+Test: `python3 strings-test.py` (two mocked iDeal strings).
